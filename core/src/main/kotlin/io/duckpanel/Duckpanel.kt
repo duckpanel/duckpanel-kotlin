@@ -1,0 +1,497 @@
+package io.duckpanel
+
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.File
+import java.net.URI
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit.MILLISECONDS
+
+// A distinct instance preserves the non-null public default through data-class copies
+// while allowing platform bindings to distinguish an explicit "production" literal.
+private val defaultProduction = String("production".toCharArray())
+
+data class DuckpanelOptions(
+    val endpoint: String? = null,
+    val flushAt: Int = 50,
+    val flushInterval: Long = 10000,
+    val maxQueuedEvents: Int = 10000,
+    val optOutByDefault: Boolean = false,
+    val ttl: JsonElement? = null,
+    val captureErrors: Boolean = false,
+    val environment: String = defaultProduction,
+    val beforeSend: ((JsonObject) -> JsonObject?)? = null,
+    val release: String? = null,
+    val appVersion: String? = null,
+    val storageDirectory: File? = null,
+    val logger: (String) -> Unit = { System.err.println(it) },
+) {
+    internal var requestTimeout = 30000L
+
+    internal fun warn(line: String) {
+        runCatching { logger(line) }.getOrElse { Unit }
+    }
+}
+
+fun resolveEndpoint(
+    endpoint: Any? = null,
+    warning: (String) -> Unit = { System.err.println(it) },
+): String? {
+    if (endpoint == null || endpoint is String && endpoint.isBlank()) return Duckpanel.DEFAULT_ENDPOINT
+    if (endpoint is String) {
+        val uri = runCatching { URI(endpoint) }.getOrNull()
+        if (uri?.host != null &&
+            (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) &&
+            uri.port <= 65535 &&
+            uri.rawQuery == null &&
+            uri.rawFragment == null
+        ) {
+            return endpoint.trimEnd('/')
+        }
+    }
+    warning("duckpanel: invalid endpoint; expected an http(s) base URL without query or fragment")
+    return null
+}
+
+/** The session clock returns milliseconds and is independent of delivery deadlines. */
+class Duckpanel(
+    private val sessionClock: () -> Long = System::currentTimeMillis,
+) {
+    companion object {
+        const val DEFAULT_ENDPOINT = "https://ingest.duckpanel.io"
+    }
+
+    private var client: DuckpanelClient? = null
+
+    @Synchronized fun currentClient(logger: (String) -> Unit = { System.err.println(it) }): DuckpanelClient? {
+        if (client == null) runCatching { logger("duckpanel: call before init, ignored") }.getOrElse { Unit }
+        return client
+    }
+
+    fun init(
+        projectKey: String,
+        options: DuckpanelOptions = DuckpanelOptions(),
+    ): DuckpanelClient = init(projectKey, options, emptyMap(), "production")
+
+    /** Platform bindings supply automatic fields over JVM defaults and a fallback for an omitted environment. */
+    @Synchronized fun init(
+        projectKey: String,
+        options: DuckpanelOptions,
+        platformProperties: Map<String, String>,
+        defaultEnvironment: String,
+    ): DuckpanelClient {
+        client?.let {
+            it.duplicate()
+            return it
+        }
+        val endpoint = resolveEndpoint(options.endpoint, options::warn)
+        val environment = if (options.environment === defaultProduction) defaultEnvironment else options.environment
+        val resolved = options.copy(endpoint = endpoint, environment = environment).also { it.requestTimeout = options.requestTimeout }
+        return DuckpanelClient(projectKey, resolved, platformProperties, sessionClock).also {
+            if (endpoint != null) client = it
+        }
+    }
+}
+
+class DuckpanelClient internal constructor(
+    key: String,
+    private val options: DuckpanelOptions,
+    platformProperties: Map<String, String>,
+    private val sessionClock: () -> Long = System::currentTimeMillis,
+) {
+    private val errors = ErrorReports(options)
+    private var workerThread: Thread? = null
+    private val worker =
+        ScheduledThreadPoolExecutor(1) { task ->
+            Thread(task, "duckpanel").apply {
+                isDaemon = true
+                workerThread = this
+            }
+        }.apply {
+            removeOnCancelPolicy = true
+            setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+        }
+    private val storage = Storage(key, options)
+    private val transport = Transport(key, options)
+    private val threshold = options.flushAt.coerceIn(1, 500)
+    private val interval = options.flushInterval.coerceIn(1000, 600000)
+    private val cap = options.maxQueuedEvents.coerceIn(100, 100000)
+    private lateinit var queue: DeliveryQueue
+    private var session = Session()
+    private val auto = automaticProperties(options.appVersion, platformProperties)
+    private val optedOut get() = queue.choice ?: options.optOutByDefault
+    private var defaultTtl: Ttl? = null
+    private var sending = false
+    private var snapshot: ScheduledFuture<*>? = null
+    private var wake: ScheduledFuture<*>? = null
+    private val waiters = mutableListOf<CompletableFuture<Unit>>()
+    private val cleanup = CompletableFuture<Unit>()
+    private val closed = CompletableFuture<Unit>()
+    private var closingAt = Long.MAX_VALUE
+    private var stopped = false
+
+    init {
+        // Preserve the non-null init API without starting delivery or loading stored work on refusal.
+        if (options.endpoint == null) {
+            stopped = true
+            queue = DeliveryQueue()
+            worker.shutdown()
+            cleanup.complete(Unit)
+            closed.complete(Unit)
+        } else {
+            start()
+        }
+    }
+
+    private fun start() {
+        if (threshold != options.flushAt) options.warn("duckpanel: flushAt clamped to $threshold")
+        if (interval != options.flushInterval) options.warn("duckpanel: flushInterval clamped to $interval")
+        if (cap != options.maxQueuedEvents) options.warn("duckpanel: maxQueuedEvents clamped to $cap")
+        worker.execute {
+            defaultTtl = validTtl(options.ttl, System.currentTimeMillis(), options::warn)
+            queue =
+                runCatching { storage.read() }.getOrElse {
+                    options.warn("duckpanel: cannot read state, starting empty")
+                    DeliveryQueue()
+                }
+            if (optedOut) {
+                queue.discard()
+                save()
+            } else {
+                queue.trim(cap)
+                if (queue.events.isNotEmpty()) {
+                    drain()
+                } else {
+                    save()
+                    pump()
+                }
+            }
+        }
+        worker.scheduleAtFixedRate({
+            if (closingAt == Long.MAX_VALUE &&
+                queue.events.isNotEmpty()
+            ) {
+                drain()
+            }
+        }, interval, interval, MILLISECONDS)
+    }
+
+    @Synchronized private fun submit(action: () -> Unit): Boolean {
+        if (options.endpoint == null) options.warn("duckpanel: call before init, ignored")
+        if (stopped) return false
+        worker.execute { runCatching(action).onFailure { options.warn("duckpanel: invalid input, ignored") } }
+        return true
+    }
+
+    internal fun duplicate() {
+        submit { options.warn("duckpanel: already initialized") }
+    }
+
+    /** Completes after the local save attempt, independently of HTTP delivery. */
+    fun track(
+        event: String,
+        props: JsonObject = JsonObject(emptyMap()),
+        ttl: JsonElement? = null,
+    ): CompletableFuture<Unit> {
+        val time = System.currentTimeMillis()
+        val saved = change { enqueue(event, props, ttl, time) }
+        if (Thread.currentThread() !== workerThread && saved !== closed) saved.join()
+        return saved
+    }
+
+    /** Manual capture is independent of automatic capture. Wait only for the local write. */
+    fun captureError(
+        throwable: Throwable?,
+        context: JsonObject? = null,
+    ) = capture(throwable, context, false)
+
+    /** Platform crash handlers call this before delegating. Waits for local persistence only. */
+    fun captureFatal(throwable: Throwable) = capture(throwable, null, true)
+
+    private fun capture(
+        throwable: Throwable?,
+        context: JsonObject?,
+        fatal: Boolean,
+    ) {
+        if (Thread.currentThread() === workerThread) return
+        val time = System.currentTimeMillis()
+        val saved =
+            change {
+                if (optedOut) return@change
+                if (throwable == null) {
+                    options.warn("duckpanel: missing throwable, ignored")
+                    return@change
+                }
+                val report = errors.capture(throwable, context, time, fatal) ?: return@change
+                val automatic = JsonObject(auto + ("\$session_id" to JsonPrimitive(session.at(sessionClock()))))
+                val fitted = fitReport(report, automatic, queue.registered)
+                if (fitted == null) {
+                    options.warn("duckpanel: error report exceeds 64 KiB, ignored")
+                    return@change
+                }
+                // Keep the breadcrumb without nesting previous reports and their trails.
+                errors.record("\$error", JsonObject(emptyMap()), time)
+                append("\$error", time, fitted, defaultTtl?.eventDays(time))
+            }
+        if (saved !== closed) saved.join()
+    }
+
+    private fun change(action: () -> Unit): CompletableFuture<Unit> {
+        val saved = CompletableFuture<Unit>()
+        val accepted =
+            submit {
+                try {
+                    action()
+                } finally {
+                    saved.complete(Unit)
+                }
+            }
+        return if (accepted) saved else closed
+    }
+
+    private fun enqueue(
+        event: String,
+        props: JsonObject,
+        ttl: JsonElement?,
+        time: Long,
+    ) {
+        if (optedOut) return
+        val merged =
+            buildJsonObject {
+                queue.registered.forEach { (key, value) -> put(key, value) }
+                auto.forEach { (key, value) -> put(key, value) }
+                put("\$session_id", session.at(sessionClock()))
+                props.forEach { (key, value) -> put(key, value) }
+            }
+        if (!validTrack(event, merged, options::warn)) return
+        val custom = if (event.startsWith('$')) null else validTtl(ttl, time, options::warn)
+        val days = listOfNotNull(defaultTtl, custom).minOfOrNull { it.eventDays(time) }
+        errors.record(event, props, time)
+        append(event, time, merged, days)
+    }
+
+    private fun append(
+        event: String,
+        time: Long,
+        merged: JsonObject,
+        days: Int?,
+    ) {
+        val item = wireEvent(event, time, queue.distinct, merged, days)
+        queue.events.add(item)
+        queue.trim(cap)
+        val appended = runCatching { storage.append(queue, item) }.isSuccess
+        if (queue.events.size >= threshold) {
+            queue.build(threshold)
+            if (!sending) {
+                save()
+                pump()
+                return
+            }
+        }
+        if (!appended || event == "\$error") {
+            save()
+        } else if (snapshot == null) {
+            snapshot = worker.schedule({ save() }, 100, MILLISECONDS)
+        }
+    }
+
+    fun register(props: JsonObject) =
+        change {
+            if (!optedOut && validTrack("register", props, options::warn)) {
+                queue.registered = JsonObject(queue.registered + props)
+                save()
+            }
+        }
+
+    fun identify(userId: String) =
+        change {
+            if (optedOut) return@change
+            if (userId.isEmpty()) {
+                options.warn("duckpanel: identify() needs a user id, ignored")
+            } else if (userId != queue.distinct) {
+                queue.distinct = userId
+                enqueue("\$identify", buildJsonObject { put("\$anon_distinct_id", queue.anonymous) }, null, System.currentTimeMillis())
+            }
+        }
+
+    private fun update(
+        name: String,
+        props: JsonObject,
+    ) = track(name, buildJsonObject { put(name, props) })
+
+    fun setUserProperties(props: JsonObject) = update("\$set", props)
+
+    fun setOnce(props: JsonObject) = update("\$set_once", props)
+
+    fun increment(
+        name: String,
+        by: Number = 1,
+    ) = change {
+        if (!optedOut) {
+            val props = buildJsonObject { put("\$add", buildJsonObject { put(name, by) }) }
+            enqueue("\$add", props, null, System.currentTimeMillis())
+        }
+    }
+
+    fun reset() =
+        change {
+            queue.anonymous = UUID.randomUUID().toString()
+            queue.distinct = queue.anonymous
+            queue.registered = JsonObject(emptyMap())
+            errors.clear()
+            session = Session()
+            save()
+        }
+
+    fun optOut() =
+        change {
+            errors.clear()
+            queue.choice = true
+            wake?.cancel(false)
+            queue.discard()
+            save()
+        }
+
+    fun optIn() =
+        change {
+            errors.clear()
+            queue.choice = false
+            save()
+        }
+
+    fun hasOptedOut(): CompletableFuture<Boolean> {
+        val result = CompletableFuture<Boolean>()
+        return if (submit { result.complete(optedOut) }) result else closed.thenApply { optedOut }
+    }
+
+    /** Record foreground activity even when no event accompanies the transition. */
+    fun foreground() {
+        submit { session.at(sessionClock()) }
+    }
+
+    /** Wait for local persistence only. HTTP runs independently on the transport thread. */
+    fun background() {
+        val saved = change { drain() }
+        if (Thread.currentThread() !== workerThread && saved !== closed) saved.join()
+    }
+
+    /** Release platform observers once the client has finished closing. */
+    fun onClosed(action: Runnable) {
+        cleanup.thenRun(action)
+    }
+
+    fun flush(): CompletableFuture<Unit> {
+        val result = CompletableFuture<Unit>()
+        val accepted =
+            submit {
+                waiters.add(result)
+                drain()
+            }
+        return if (accepted) result else closed
+    }
+
+    @Synchronized fun close(): CompletableFuture<Unit> {
+        if (!stopped) {
+            stopped = true
+            worker.execute {
+                closingAt = System.currentTimeMillis()
+                drain()
+            }
+        }
+        return closed
+    }
+
+    private fun save() {
+        snapshot?.cancel(false)
+        snapshot = null
+        runCatching { storage.save(queue) }.onFailure { options.warn("duckpanel: unable to save state") }
+    }
+
+    private fun drain() {
+        while (queue.events.isNotEmpty()) queue.build(threshold)
+        save()
+        pump()
+    }
+
+    private fun pump() {
+        if (sending) return
+        wake?.cancel(false)
+        val now = System.currentTimeMillis()
+        val batch = queue.batches.firstOrNull { it.due <= minOf(now, closingAt) }
+        if (batch == null) {
+            val finished = waiters.toList()
+            waiters.clear()
+            finished.forEach { it.complete(Unit) }
+            if (closingAt != Long.MAX_VALUE) {
+                worker.shutdown()
+                // Release platform hooks before close().join() allows immediate reinitialization.
+                cleanup.complete(Unit)
+                closed.complete(Unit)
+            } else {
+                queue.batches.minOfOrNull { it.due }?.let { wake = worker.schedule({ pump() }, it - now, MILLISECONDS) }
+            }
+            return
+        }
+        if (snapshot != null) save()
+        sending = true
+        val complete: (Int) -> Unit = { status ->
+            worker.execute {
+                sending = false
+                // Eviction can remove even the active batch while HTTP is outstanding.
+                if (batch in queue.batches) {
+                    if (status == 0 || status == 429 || status in 500..599) {
+                        batch.retry()
+                    } else {
+                        queue.delivered(batch)
+                        save()
+                    }
+                }
+                pump()
+            }
+        }
+        runCatching { transport.post(batch, complete) }.onFailure {
+            options.warn("duckpanel: cannot send request")
+            complete(0)
+        }
+    }
+}
+
+internal class Session {
+    private var id = UUID.randomUUID().toString()
+    private var last: Long? = null
+
+    fun at(time: Long): String {
+        if (time - (last ?: time) > 1800000L) id = UUID.randomUUID().toString()
+        last = time
+        return id
+    }
+}
+
+private fun automaticProperties(
+    appVersion: String?,
+    platformProperties: Map<String, String>,
+): JsonObject {
+    val name = System.getProperty("os.name", "").lowercase()
+    val os =
+        when {
+            name.startsWith("mac") || name == "darwin" -> "macos"
+            name.startsWith("windows") -> "windows"
+            name.startsWith("linux") -> "linux"
+            else -> "jvm"
+        }
+    return buildJsonObject {
+        if (!appVersion.isNullOrEmpty()) put("\$app_version", appVersion)
+        put("\$platform", os)
+        put("\$os", os)
+        put("\$os_version", System.getProperty("os.version", ""))
+        platformProperties.forEach { (name, value) -> put(name, value) }
+        put("\$locale", Locale.getDefault().toLanguageTag())
+    }
+}

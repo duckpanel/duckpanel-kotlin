@@ -1,0 +1,684 @@
+package io.duckpanel
+
+import com.sun.net.httpserver.HttpServer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.io.TempDir
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.zip.GZIPInputStream
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class DeliveryTest {
+    @TempDir lateinit var dir: Path
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val bodies = LinkedBlockingQueue<ByteArray>()
+    private val warnings = LinkedBlockingQueue<String>()
+
+    @Volatile private var respond: () -> Int = { 202 }
+    private val pool = Executors.newCachedThreadPool()
+
+    init {
+        server.executor = pool
+        server.createContext("/v1/batch") { exchange ->
+            exchange.use {
+                check(it.requestMethod == "POST" && it.requestURI.rawQuery == "key=a%26b")
+                bodies.add(it.requestBody.readBytes())
+                it.sendResponseHeaders(respond(), -1)
+            }
+        }
+        server.start()
+    }
+
+    @AfterTest fun stop() {
+        server.stop(0)
+        pool.shutdownNow()
+    }
+
+    @Test fun invalidThenPrefixedInit() {
+        val sdk = Duckpanel()
+        val rejected = sdk.init("a&b", options().copy(endpoint = "ftp://x"))
+        assertEquals("duckpanel: invalid endpoint; expected an http(s) base URL without query or fragment", warnings.poll())
+        rejected.track("ignored").join()
+        rejected.close().join()
+        assertEquals(null, sdk.currentClient {})
+        server.createContext("/prefix/v1/batch") { exchange ->
+            exchange.use {
+                check(it.requestURI.rawQuery == "key=a%26b")
+                bodies.add(it.requestBody.readBytes())
+                it.sendResponseHeaders(202, -1)
+            }
+        }
+        server.removeContext("/v1/batch")
+        val client = sdk.init("a&b", options().copy(endpoint = "${options().endpoint}prefix///"))
+        client.track("valid")
+        client.close().get(10, SECONDS)
+        assertEquals(
+            JsonPrimitive("valid"),
+            batch()
+                .getValue("events")
+                .jsonArray
+                .single()
+                .jsonObject["event"],
+        )
+    }
+
+    private fun options() =
+        DuckpanelOptions("http://127.0.0.1:${server.address.port}/", storageDirectory = dir.toFile(), logger = { warnings.add(it) })
+
+    private fun start(opts: DuckpanelOptions = options()) = Duckpanel().init("a&b", opts)
+
+    private fun take() = checkNotNull(bodies.poll(5, SECONDS))
+
+    private fun batch() = Json.parseToJsonElement(GZIPInputStream(take().inputStream()).reader(Charsets.UTF_8).readText()).jsonObject
+
+    @Test fun rejectsOversizedMergedPropertiesAndKeepsSending() {
+        val client = start()
+        client.track("oversized", JsonObject((1..255).associate { "key$it" to JsonPrimitive(it) }))
+        client.track("valid")
+        client.close().get(10, SECONDS)
+
+        val events = batch().getValue("events").jsonArray
+        assertEquals(
+            listOf("valid"),
+            events.map {
+                it.jsonObject
+                    .getValue("event")
+                    .jsonPrimitive.content
+            },
+        )
+        assertTrue(warnings.single().startsWith("duckpanel: event exceeds 255 properties"))
+    }
+
+    @Test fun platformDefaultsParticipateInMergingAndValidation() {
+        val client = Duckpanel().init("a&b", options(), mapOf("\$device_model" to "device"), "development")
+        client.register(JsonObject(mapOf("\$device_model" to JsonPrimitive("registered"), "extra" to JsonPrimitive(true))))
+        client.track("oversized", JsonObject((1..249).associate { "key$it" to JsonPrimitive(it) }))
+        client.track("valid", JsonObject(mapOf("\$device_model" to JsonPrimitive("caller"))))
+        client.captureError(IllegalStateException("test"))
+        client.close().get(10, SECONDS)
+
+        val props = batch().getValue("events").jsonArray.map { it.jsonObject.getValue("props").jsonObject }
+        assertEquals(listOf("caller", "device"), props.map { it.getValue("\$device_model").jsonPrimitive.content })
+        assertEquals(
+            "development",
+            props
+                .last()
+                .getValue("\$environment")
+                .jsonPrimitive.content,
+        )
+        assertTrue(warnings.single().contains("255 properties"))
+    }
+
+    @Test fun concurrentDelivery() {
+        val client = start()
+        (0..7).map { worker -> pool.submit { repeat(500) { client.track("${worker * 500 + it}") } } }.forEach { it.get() }
+        client.close().get(60, SECONDS)
+        val events =
+            generateSequence {
+                if (bodies.isEmpty()) null else batch()
+            }.flatMap { it.getValue("events").jsonArray }
+                .map {
+                    it.jsonObject
+                        .getValue("event")
+                        .jsonPrimitive.content
+                        .toInt()
+                }.sorted()
+                .toList()
+        assertEquals((0 until 4000).toList(), events)
+    }
+
+    @Test fun singleFlightAndNonblockingCalls() {
+        val gate = CountDownLatch(1)
+        respond = {
+            gate.await(5, SECONDS)
+            204
+        }
+        val client = start(options().copy(flushAt = 1))
+        client.track("first")
+        take()
+        val done =
+            pool.submit {
+                client.track("second")
+                client.flush()
+            }
+        done.get(1, SECONDS)
+        assertEquals(null, bodies.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS))
+        gate.countDown()
+        client.close().get(5, SECONDS)
+        take()
+    }
+
+    @Test fun retriesFrozenAndDropsPermanentFailures() {
+        val codes = listOf(429, 503, 400).iterator()
+        respond = { codes.next() }
+        val client = start(options().copy(flushAt = 1))
+        client.track("retry")
+        val first = take()
+        assertContentEquals(first, take())
+        assertContentEquals(first, take())
+        client.close().get(5, SECONDS)
+        start().close().get(5, SECONDS)
+        assertTrue(bodies.isEmpty())
+    }
+
+    @Test fun timeoutRetries() {
+        val gate = CountDownLatch(1)
+        respond = {
+            gate.await(4, SECONDS)
+            200
+        }
+        val client = start(options().copy(flushAt = 1).apply { requestTimeout = 300 })
+        client.track("slow")
+        assertContentEquals(take(), take())
+        gate.countDown()
+        client.close().get(5, SECONDS)
+    }
+
+    @Test fun closePersistsAndRestartSendsImmediately() {
+        respond = { 503 }
+        val client = start()
+        client.track("offline")
+        client.close().get(5, SECONDS)
+        val first = take()
+        respond = { 201 }
+        val restarted = start()
+        assertContentEquals(first, take())
+        restarted.close().get(5, SECONDS)
+    }
+
+    @Test fun corruptStateAndInterval() {
+        Files.writeString(dir.resolve("state.json"), "{")
+        val client = start(options().copy(flushInterval = 1000))
+        client.track("timer")
+        assertEquals(1, batch().getValue("events").jsonArray.size)
+        client.close().get(5, SECONDS)
+        assertTrue(warnings.single().startsWith("duckpanel: "))
+    }
+
+    @Test fun clampsAndReportsDropsOnce() {
+        val client = start(options().copy(flushAt = 501, flushInterval = 0, maxQueuedEvents = 1))
+        repeat(103) { client.track("e$it") }
+        client.flush().get(5, SECONDS)
+        client.track("next")
+        client.close().get(5, SECONDS)
+        val first = batch()
+        assertEquals(100, first.getValue("events").jsonArray.size)
+        assertEquals("3", first.getValue("sdk").jsonObject["dropped"].toString())
+        assertEquals(null, batch().getValue("sdk").jsonObject["dropped"])
+        assertEquals(3, warnings.size)
+    }
+
+    @Test fun evictsOldestBuiltBatchesEvenWhileSending() {
+        val gate = CountDownLatch(1)
+        respond = {
+            gate.await(5, SECONDS)
+            503
+        }
+        val client = start(options().copy(maxQueuedEvents = 100))
+        repeat(50) { client.track(it.toString()) }
+        take()
+        for (i in 50 until 200) client.track(i.toString())
+        val done = client.close()
+        gate.countDown()
+        done.get(5, SECONDS)
+        bodies.clear()
+        respond = { 200 }
+        start().close().get(5, SECONDS)
+        val saved = listOf(batch(), batch())
+        assertEquals(listOf("50", "50"), saved.map { it.getValue("sdk").jsonObject["dropped"].toString() })
+        val events = saved.flatMap { it.getValue("events").jsonArray }
+        assertEquals(
+            (100 until 200).map { it.toString() },
+            events.map {
+                it.jsonObject
+                    .getValue("event")
+                    .jsonPrimitive.content
+            },
+        )
+        assertTrue(bodies.isEmpty())
+    }
+
+    @Test fun trackCompletionIncludesDiskWriteBeforeAnyFlush() {
+        val client = start()
+        assertTrue(client.track("pending").isDone)
+        val recovered = Storage("a&b", options()).read()
+        assertEquals(
+            "pending",
+            recovered.events
+                .single()
+                .getValue("event")
+                .jsonPrimitive.content,
+        )
+        assertTrue(bodies.isEmpty())
+        client.close().get(5, SECONDS)
+    }
+
+    private fun events() = batch().getValue("events").jsonArray.map { it.jsonObject }
+
+    @Test fun identityAndProperties() {
+        val values = Json.parseToJsonElement("""{"level":1}""").jsonObject
+        val client = start(options().copy(ttl = Json.parseToJsonElement("""{"days":7}""")))
+        client.register(values)
+        client.track("start", ttl = Json.parseToJsonElement("""{"days":2}"""))
+        client.identify("")
+        client.identify("u")
+        client.identify("u")
+        client.setUserProperties(values)
+        client.setOnce(values)
+        client.increment("level")
+        client.track("\$internal", ttl = Json.parseToJsonElement("""{"days":1}"""))
+        client.close().get(5, SECONDS)
+        val sent = events()
+        assertEquals(6, sent.size)
+        assertEquals("2", sent.first()["ttl_days"].toString())
+        assertTrue(sent.drop(1).all { it["ttl_days"].toString() == "7" && it["distinct_id"].toString() == "\"u\"" })
+        val props = sent.map { it.getValue("props").jsonObject }
+        assertEquals(sent.first()["distinct_id"], props[1]["\$anon_distinct_id"])
+        listOf("\$set", "\$set_once", "\$add").forEachIndexed { i, name ->
+            assertEquals(name, sent[i + 2].getValue("event").jsonPrimitive.content)
+            assertEquals(values, props[i + 2][name])
+        }
+        assertTrue(warnings.single().startsWith("duckpanel: "))
+        val next = start()
+        next.track("again")
+        next.reset()
+        next.track("fresh")
+        next.close().get(5, SECONDS)
+        val (again, fresh) = events()
+        assertEquals(sent.last()["distinct_id"], again["distinct_id"])
+        assertTrue(fresh["distinct_id"] != sent.first()["distinct_id"])
+        val resumed = again.getValue("props").jsonObject
+        val reset = fresh.getValue("props").jsonObject
+        assertEquals("1", resumed["level"].toString())
+        assertTrue("level" !in reset)
+        assertEquals(3, listOf(props.first(), resumed, reset).map { it["\$session_id"] }.distinct().size)
+        assertTrue(reset.keys.containsAll(listOf("\$platform", "\$os", "\$os_version", "\$locale")))
+    }
+
+    @Test fun consentSurvivesRestartAndDiscardsRetries() {
+        val gate = CountDownLatch(1)
+        respond = {
+            gate.await(5, SECONDS)
+            503
+        }
+        val client = start(options().copy(flushAt = 1))
+        client.identify("kept")
+        take()
+        client.track("pending")
+        client.optOut()
+        client.identify("")
+        client.track("")
+        client.optIn()
+        client.track("new")
+        gate.countDown()
+        client.close().get(5, SECONDS)
+        assertEquals(
+            "new",
+            events()
+                .single()
+                .getValue("event")
+                .jsonPrimitive.content,
+        )
+        respond = { 202 }
+        val next = start(options().copy(optOutByDefault = true))
+        assertTrue(!next.hasOptedOut().get(5, SECONDS))
+        next.flush().get(5, SECONDS)
+        next.optOut()
+        next.close().get(5, SECONDS)
+        assertEquals("\"kept\"", events().single()["distinct_id"].toString())
+        val last = start()
+        assertTrue(last.hasOptedOut().get(5, SECONDS))
+        last.close().get(5, SECONDS)
+        assertTrue(bodies.isEmpty() && warnings.isEmpty())
+    }
+
+    @Test fun sessionIdleBoundary() {
+        val session = Session()
+        assertEquals(session.at(0), session.at(1800000))
+        assertTrue(session.at(1800000) != session.at(3600001))
+    }
+
+    @Test fun defaultOutWipesSavedWorkButKeepsIdentity() {
+        respond = { 503 }
+        val client = start()
+        client.track("discard")
+        client.close().get(5, SECONDS)
+        val original = events().single()
+        respond = { 202 }
+        val next = start(options().copy(optOutByDefault = true))
+        assertTrue(next.hasOptedOut().get(5, SECONDS))
+        next.optIn()
+        next.register(Json.parseToJsonElement("{\"tier\":1,\"\$platform\":\"fake\"}").jsonObject)
+        next.track("keep", Json.parseToJsonElement("{\"tier\":2,\"\$session_id\":\"custom\"}").jsonObject)
+        next.close().get(5, SECONDS)
+        val kept = events().single()
+        assertEquals(original["distinct_id"], kept["distinct_id"])
+        val props = kept.getValue("props").jsonObject
+        assertEquals("2", props["tier"].toString())
+        assertEquals("custom", props.getValue("\$session_id").jsonPrimitive.content)
+        assertEquals(props["\$os"], props["\$platform"])
+        assertTrue(bodies.isEmpty())
+    }
+
+    @Test fun identifyAppearsInErrorTrail() {
+        val client = start()
+        client.identify("user")
+        client.captureError(Exception("failure"))
+        client.close().join()
+        val trail =
+            events()
+                .last()
+                .getValue("props")
+                .jsonObject
+                .getValue("\$trail")
+                .jsonArray
+        assertEquals(
+            "\$identify",
+            trail
+                .single()
+                .jsonObject
+                .getValue("message")
+                .jsonPrimitive.content,
+        )
+    }
+
+    @Test fun capturesKeepBothApplicationSitesAndRecordPriorReports() {
+        val client = start()
+
+        fun first() = Exception("first")
+
+        fun second() = Exception("second")
+        val failures = listOf(first(), second())
+        for (failure in failures) {
+            client.captureError(failure)
+            client.captureFatal(failure)
+        }
+        client.close().join()
+        val sent = events()
+        assertEquals(4, sent.size)
+        sent.forEachIndexed { index, event ->
+            val props = event.getValue("props").jsonObject
+            val top =
+                props
+                    .getValue("\$frames")
+                    .jsonArray
+                    .first()
+                    .jsonObject
+            val site = failures[index / 2].stackTrace.first()
+            assertEquals(site.className + "." + site.methodName, top.getValue("function").jsonPrimitive.content)
+            assertEquals(index, props.getValue("\$trail").jsonArray.size)
+            assertEquals((index % 2 == 1).toString(), props["\$fatal"].toString())
+        }
+    }
+
+    @Test fun manualReportIsSavedBeforeReturn() {
+        val opts = options().copy(environment = "development", release = "1+2", appVersion = "1")
+        val client = start(opts)
+        client.track("open")
+        val context = Json.parseToJsonElement("{\"value\":1}").jsonObject
+        client.captureError(IllegalStateException("broken"), context)
+        assertEquals(2, Storage("a&b", opts).read().events.size)
+        client.reset()
+        client.captureError(Exception("next"))
+        client.close().join()
+        val sent = events()
+        assertEquals("\$error", sent[1].getValue("event").jsonPrimitive.content)
+        val props = sent[1].getValue("props").jsonObject
+        assertEquals(context, props["\$context"])
+        assertEquals(
+            "open",
+            props
+                .getValue("\$trail")
+                .jsonArray
+                .single()
+                .jsonObject
+                .getValue("message")
+                .jsonPrimitive.content,
+        )
+        assertEquals("development", props.getValue("\$environment").jsonPrimitive.content)
+        assertEquals("1+2", props.getValue("\$release").jsonPrimitive.content)
+        assertEquals("1", props.getValue("\$app_version").jsonPrimitive.content)
+        assertEquals("true", props["\$handled"].toString())
+        assertEquals("false", props["\$fatal"].toString())
+        assertEquals(
+            "[]",
+            sent
+                .last()
+                .getValue("props")
+                .jsonObject["\$trail"]
+                .toString(),
+        )
+    }
+
+    @Test fun reportBudget() {
+        val client = start()
+        client.register(
+            JsonObject(
+                (1..9).associate {
+                    "large$it" to
+                        JsonPrimitive("x".repeat(8000))
+                },
+            ),
+        )
+        val error = Exception("界".repeat(3000))
+        error.stackTrace = Array(120) { StackTraceElement("App", "run", "界".repeat(500), it) }
+        client.captureError(error)
+        client.close().join()
+        val props = events().single().getValue("props").jsonObject
+        assertTrue(props.toString().encodeToByteArray().size <= 65536)
+        assertTrue("large1" !in props)
+        assertEquals("界".repeat(2730), props.getValue("\$error_message").jsonPrimitive.content)
+        val frames = props.getValue("\$frames").jsonArray
+        assertTrue(frames.size in 1..99)
+        assertEquals(
+            "界".repeat(341),
+            frames
+                .first()
+                .jsonObject
+                .getValue("file")
+                .jsonPrimitive.content,
+        )
+    }
+
+    @Test fun editedReportsShareSlidingWindow() {
+        var calls = 0
+        val errors =
+            ErrorReports(
+                options().copy(beforeSend = {
+                    if (++calls ==
+                        1
+                    ) {
+                        null
+                    } else {
+                        JsonObject(
+                            it + ("\$error_message" to JsonPrimitive("edited")),
+                        )
+                    }
+                }),
+            )
+
+        fun report(time: Long) = errors.capture(Exception("$time").apply { stackTrace = emptyArray() }, null, time)
+        assertEquals(null, report(0))
+        repeat(5) { assertTrue(report(it.toLong()) != null) }
+        assertEquals(null, report(59998))
+        assertEquals(null, report(59999))
+        assertEquals("2", report(60000)?.get("\$repeats").toString())
+        assertEquals(null, report(60000))
+    }
+
+    @Test fun consentClearsTrailAndManualCaptureIsIndependent() {
+        val client = start(options().copy(captureErrors = false))
+        client.track("discard")
+        client.optOut()
+        client.optIn()
+        client.captureError(Exception("first"))
+        client.track("keep")
+        client.optIn()
+        client.captureError(null)
+        client.captureError(Exception("second"))
+        client.close().join()
+        val sent = events()
+        assertEquals(listOf("\$error", "keep", "\$error"), sent.map { it.getValue("event").jsonPrimitive.content })
+        for (event in listOf(sent.first(), sent.last())) {
+            assertEquals("[]", event.getValue("props").jsonObject["\$trail"].toString())
+        }
+        assertTrue(warnings.single().startsWith("duckpanel: missing throwable"))
+    }
+
+    @Test fun editedListsCanBeMissingOrMalformed() {
+        val client =
+            start(
+                options().copy(beforeSend = {
+                    JsonObject((it - "\$frames") + ("\$trail" to JsonPrimitive(false)))
+                }),
+            )
+        client.captureError(Exception("edited"))
+        client.close().join()
+        assertTrue(warnings.isEmpty())
+        val props = events().single().getValue("props").jsonObject
+        assertEquals("[]", props["\$frames"].toString())
+        assertEquals("[]", props["\$trail"].toString())
+    }
+
+    @Test fun oversizedHookFieldsAreOmitted() {
+        val client =
+            start(
+                options().copy(beforeSend = {
+                    JsonObject(it + ("extra" to JsonPrimitive("x".repeat(66000))))
+                }),
+            )
+        client.captureError(Exception("edited"))
+        client.close().join()
+        assertTrue(warnings.none { it.contains("invalid input") })
+        val props = events().single().getValue("props").jsonObject
+        assertTrue("extra" !in props)
+        assertEquals("edited", props.getValue("\$error_message").jsonPrimitive.content)
+    }
+
+    @Test fun nonFiniteContextNeverReachesWire() {
+        val client = start()
+        val nested = JsonObject(mapOf("value" to JsonPrimitive(Double.NaN)))
+        client.captureError(Exception("safe"), JsonObject(mapOf("nested" to nested)))
+        client.close().join()
+        val body = GZIPInputStream(take().inputStream()).reader().readText()
+        assertTrue("NaN" !in body)
+        assertTrue("safe" in body)
+        assertTrue(warnings.single().startsWith("duckpanel: "))
+    }
+
+    @Test fun fullLimiterEvictsLeastRecentlySeenAfterExpiredKeys() {
+        val errors = ErrorReports(options())
+
+        fun report(
+            key: Int,
+            time: Long,
+        ) = errors.capture(Exception("$key").apply { stackTrace = emptyArray() }, null, time)
+        for (key in 0 until 1000) repeat(5) { assertTrue(report(key, 0) != null) }
+        assertEquals(null, report(0, 1))
+        assertTrue(report(1000, 2) != null)
+        assertEquals(null, report(0, 3))
+        assertTrue(report(1, 4) != null)
+        assertEquals(1000, errors.trackedKeys)
+        assertTrue(report(1001, 60000) != null)
+        assertEquals(3, errors.trackedKeys)
+    }
+
+    @Test fun journalRecoversTrackAfterTornTailAndFailedSnapshot() {
+        val storage = Storage("a&b", options())
+        val queue = DeliveryQueue()
+        storage.save(queue)
+        for (name in listOf("first", "café")) {
+            storage.append(queue, wireEvent(name, 0L, queue.distinct, JsonObject(emptyMap())))
+        }
+        dir.resolve("events.jsonl").toFile().appendText("3\t{")
+        // Block snapshot creation while leaving the existing journal writable.
+        assertTrue(dir.toFile().setWritable(false))
+        try {
+            val client = start()
+            client.track("later")
+            client.close().get(10, SECONDS)
+            assertTrue(warnings.any { it.contains("unable to save state") })
+        } finally {
+            check(dir.toFile().setWritable(true))
+        }
+        val restored = Storage("a&b", options()).read()
+        assertEquals(listOf("first", "café", "later"), restored.events.map { it.getValue("event").jsonPrimitive.content })
+    }
+
+    @Test fun journalCutsDigitsBeforeSnapshot() {
+        val journal = dir.resolve("events.jsonl").toFile()
+        journal.writeText("12")
+        val storage = Storage("a&b", options())
+        val queue = storage.read()
+        assertEquals(0L, journal.length())
+        storage.save(queue)
+        assertTrue(!journal.exists() || journal.length() == 0L)
+    }
+
+    @Test fun journalStopsAppendingAfterFailedCut() {
+        val journal = dir.resolve("events.jsonl").toFile()
+        journal.writeText("12")
+        val storage = Storage("a&b", options())
+        assertTrue(journal.setWritable(false))
+        val queue =
+            try {
+                storage.read()
+            } finally {
+                check(journal.setWritable(true))
+            }
+        repeat(2) { storage.append(queue, wireEvent("later", 0L, queue.distinct, JsonObject(emptyMap()))) }
+        assertEquals("12", journal.readText())
+        assertTrue(warnings.single().contains("journal"))
+    }
+
+    @Test fun journalSurvivesTornTailAndSnapshotOverlap() {
+        val storage = Storage("a&b", options())
+        val queue = DeliveryQueue()
+        storage.save(queue)
+        val event = wireEvent("pending", 0L, queue.distinct, JsonObject(emptyMap()))
+        storage.append(queue, event)
+        val journal = dir.resolve("events.jsonl").toFile()
+        val line = journal.readText()
+        assertTrue(line.endsWith("\n"))
+        journal.appendText("{")
+        val recovered = storage.read()
+        assertEquals(event, recovered.events.single())
+        storage.save(recovered)
+        assertTrue(!journal.exists() || journal.length() == 0L)
+        journal.writeText(line)
+        assertEquals(event, storage.read().events.single())
+    }
+
+    @Test fun foregroundRefreshesIdleTimeAndCloseReleasesObserver() {
+        var now = 0L
+        val client = Duckpanel { now }.init("a&b", options())
+        val removed = CountDownLatch(1)
+        client.onClosed { removed.countDown() }
+        client.track("first")
+        now = 1800000L
+        client.foreground()
+        client.hasOptedOut().join()
+        now++
+        client.track("second")
+        client.background()
+        val sent = events()
+        assertEquals(2, sent.size)
+        assertEquals(1, sent.map { it.getValue("props").jsonObject.getValue("\$session_id") }.distinct().size)
+        client.close().join()
+        assertTrue(removed.await(1, SECONDS))
+    }
+}

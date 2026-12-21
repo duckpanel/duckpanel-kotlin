@@ -1,0 +1,9 @@
+.cache/
+.DS_Store
+progress.md
+PREFERENCES.md
+
+.gradle/
+.kotlin/
+build/
+local.properties

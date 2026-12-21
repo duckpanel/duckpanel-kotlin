@@ -1,0 +1,40 @@
+import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
+
+plugins {
+    id("com.vanniktech.maven.publish")
+    id("com.android.library")
+}
+
+group = "io.duckpanel"
+version = "0.1.0"
+base.archivesName.set("duckpanel-android")
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+android {
+    namespace = "io.duckpanel.android"
+    compileSdk = 37
+    defaultConfig {
+        minSdk = 24
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    testOptions.unitTests.isIncludeAndroidResources = true
+}
+
+dependencies {
+    api(project(":core"))
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("androidx.lifecycle:lifecycle-process:2.9.4")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+}
+
+mavenPublishing {
+    configure(AndroidSingleVariantLibrary())
+}

@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.1.0 (2026-12-21)
+
+- The JVM core supports persistent event batching, retries, identity and user properties, device opt-out, event lifetimes and manual error capture.
+- Under contract 1.2, an omitted or blank endpoint uses the hosted default exposed by `Duckpanel.DEFAULT_ENDPOINT`. An invalid explicit endpoint produces a warning and leaves the client uninitialised.
+- `io.duckpanel:duckpanel-android` supports Android API 24 and later. It collects device and app properties automatically, saves and flushes events in the background, and can report fatal exceptions on the next launch.
+- `DuckpanelOptions.storageDirectory` accepts a `java.io.File`. JVM callers can use `path.toFile()`. Android supplies an app-private directory automatically.
+- For API 24 compatibility, the core uses `java.io.File`, `HttpURLConnection` and `GregorianCalendar` without requiring `java.nio.file`, `java.net.http` or `java.time`.
+- Fixed event loss on restart when a torn journal entry was followed by a failed snapshot and a new event.
+- The build uses Gradle 9.6.0, Android Gradle Plugin 9.5.3 and Kotlin 2.5.0. Local checks include Robolectric tests, Android lint and Animal Sniffer checks against API 24 signatures.

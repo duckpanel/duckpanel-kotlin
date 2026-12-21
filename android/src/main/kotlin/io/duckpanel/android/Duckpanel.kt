@@ -1,0 +1,118 @@
+package io.duckpanel.android
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.Display
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
+import io.duckpanel.DuckpanelClient
+import io.duckpanel.DuckpanelOptions
+import java.security.MessageDigest
+import kotlin.math.roundToInt
+
+object Duckpanel {
+    const val DEFAULT_ENDPOINT = io.duckpanel.Duckpanel.DEFAULT_ENDPOINT
+
+    @JvmStatic
+    fun init(
+        context: Context,
+        projectKey: String,
+        options: DuckpanelOptions = DuckpanelOptions(),
+    ): DuckpanelClient = init(context, projectKey, options, System::currentTimeMillis)
+
+    private var active: io.duckpanel.Duckpanel? = null
+
+    @Synchronized
+    internal fun init(
+        context: Context,
+        projectKey: String,
+        options: DuckpanelOptions,
+        sessionClock: () -> Long,
+    ): DuckpanelClient {
+        active?.let { return it.init(projectKey, options) }
+        // Stable project directory: lowercase SHA-256 hex of the UTF-8 key.
+        val hash = MessageDigest.getInstance("SHA-256").digest(projectKey.encodeToByteArray()).joinToString("") { "%02x".format(it) }
+        val directory =
+            context.filesDir
+                .resolve("duckpanel")
+                .resolve(hash)
+        val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val resolved = options.copy(storageDirectory = directory, appVersion = options.appVersion ?: packageVersion(context))
+        val sdk = io.duckpanel.Duckpanel(sessionClock)
+        val client = sdk.init(projectKey, resolved, deviceProperties(context), if (debug) "development" else "production")
+        if (sdk.currentClient {} == null) return client
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        val handler =
+            if (options.captureErrors) {
+                Thread
+                    .UncaughtExceptionHandler { thread, error ->
+                        try {
+                            client.captureFatal(error)
+                        } finally {
+                            previous?.uncaughtException(thread, error)
+                        }
+                    }.also { Thread.setDefaultUncaughtExceptionHandler(it) }
+            } else {
+                null
+            }
+        active = sdk
+        client.onClosed {
+            synchronized(this) {
+                active = null
+                if (handler != null && Thread.getDefaultUncaughtExceptionHandler() === handler) {
+                    Thread.setDefaultUncaughtExceptionHandler(previous)
+                }
+            }
+        }
+        onMain {
+            val lifecycle = ProcessLifecycleOwner.get().lifecycle
+            val observer =
+                LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> client.foreground()
+                        Lifecycle.Event.ON_STOP -> client.background()
+                        else -> Unit
+                    }
+                }
+            lifecycle.addObserver(observer)
+            client.onClosed { onMain { lifecycle.removeObserver(observer) } }
+        }
+        return client
+    }
+
+    private fun onMain(action: () -> Unit) {
+        val main = Looper.getMainLooper()
+        if (Looper.myLooper() == main) action() else Handler(main).post(action)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun packageVersion(context: Context): String? =
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+
+    @Suppress("DEPRECATION")
+    private fun deviceProperties(context: Context): Map<String, String> {
+        val metrics = DisplayMetrics()
+        val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        if (display == null) metrics.setTo(context.resources.displayMetrics) else display.getMetrics(metrics)
+        val width = (metrics.widthPixels / metrics.density).roundToInt()
+        val height = (metrics.heightPixels / metrics.density).roundToInt()
+        return mapOf(
+            "\$platform" to "android",
+            "\$os" to "android",
+            "\$os_version" to Build.VERSION.RELEASE,
+            "\$device_model" to Build.MODEL,
+            "\$screen" to "${width}x$height",
+        )
+    }
+}
