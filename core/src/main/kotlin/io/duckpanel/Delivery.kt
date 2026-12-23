@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -50,6 +51,7 @@ internal class DeliveryQueue(
 ) {
     val events = ArrayDeque<JsonObject>()
     val batches = ArrayDeque<Batch>()
+    val sample = saved?.get("sample")?.jsonPrimitive?.double ?: Random.nextDouble()
     var sequence = saved?.get("sequence")?.jsonPrimitive?.long ?: 0L
     private var batched = 0
     var dropped = 0
@@ -100,6 +102,7 @@ internal class DeliveryQueue(
 
     fun snapshot() =
         buildJsonObject {
+            put("sample", sample)
             put("sequence", sequence)
             put("anonymous", anonymous)
             put("distinct", distinct)

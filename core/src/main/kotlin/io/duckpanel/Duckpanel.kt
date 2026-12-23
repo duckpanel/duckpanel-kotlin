@@ -18,6 +18,17 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 // while allowing platform bindings to distinguish an explicit "production" literal.
 private val defaultProduction = String("production".toCharArray())
 
+data class PerformanceOptions(
+    val appStart: Boolean = true,
+    val screenLoad: Boolean = true,
+    val webVitals: Boolean = true,
+    val hangs: Boolean = true,
+    val frames: Boolean = true,
+    val network: Boolean = true,
+)
+
+internal enum class PerformanceKind { APP_START, SCREEN_LOAD, WEB_VITALS, HANGS, FRAMES, NETWORK }
+
 data class DuckpanelOptions(
     val endpoint: String? = null,
     val flushAt: Int = 50,
@@ -31,6 +42,8 @@ data class DuckpanelOptions(
     val release: String? = null,
     val appVersion: String? = null,
     val storageDirectory: File? = null,
+    val performance: PerformanceOptions = PerformanceOptions(),
+    val performanceSampleRate: Double = 1.0,
     val logger: (String) -> Unit = { System.err.println(it) },
 ) {
     internal var requestTimeout = 30000L
@@ -127,6 +140,8 @@ class DuckpanelClient internal constructor(
     private val threshold = options.flushAt.coerceIn(1, 500)
     private val interval = options.flushInterval.coerceIn(1000, 600000)
     private val cap = options.maxQueuedEvents.coerceIn(100, 100000)
+    private val rate = options.performanceSampleRate.takeUnless { it.isNaN() }?.coerceIn(0.0, 1.0) ?: 1.0
+    private val inSample = CompletableFuture<Boolean>()
     private lateinit var queue: DeliveryQueue
     private var session = Session()
     private val auto = automaticProperties(options.appVersion, platformProperties)
@@ -146,6 +161,7 @@ class DuckpanelClient internal constructor(
         if (options.endpoint == null) {
             stopped = true
             queue = DeliveryQueue()
+            inSample.complete(false)
             worker.shutdown()
             cleanup.complete(Unit)
             closed.complete(Unit)
@@ -154,7 +170,22 @@ class DuckpanelClient internal constructor(
         }
     }
 
+    internal fun measures(kind: PerformanceKind): Boolean =
+        with(options.performance) {
+            when (kind) {
+                PerformanceKind.APP_START -> appStart
+                PerformanceKind.SCREEN_LOAD -> screenLoad && sampled()
+                PerformanceKind.WEB_VITALS -> webVitals
+                PerformanceKind.HANGS -> hangs
+                PerformanceKind.FRAMES -> frames && sampled()
+                PerformanceKind.NETWORK -> network && sampled()
+            }
+        }
+
+    private fun sampled(): Boolean = if (Thread.currentThread() === workerThread) inSample.getNow(false) else inSample.join()
+
     private fun start() {
+        if (rate != options.performanceSampleRate) options.warn("duckpanel: performanceSampleRate clamped to $rate")
         if (threshold != options.flushAt) options.warn("duckpanel: flushAt clamped to $threshold")
         if (interval != options.flushInterval) options.warn("duckpanel: flushInterval clamped to $interval")
         if (cap != options.maxQueuedEvents) options.warn("duckpanel: maxQueuedEvents clamped to $cap")
@@ -165,6 +196,7 @@ class DuckpanelClient internal constructor(
                     options.warn("duckpanel: cannot read state, starting empty")
                     DeliveryQueue()
                 }
+            inSample.complete(queue.sample < rate)
             if (optedOut) {
                 queue.discard()
                 save()

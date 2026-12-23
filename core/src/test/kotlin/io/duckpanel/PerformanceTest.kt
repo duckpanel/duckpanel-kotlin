@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,7 +30,11 @@ class PerformanceTest {
 
     private var beforeSend: ((JsonObject) -> JsonObject?)? = null
 
-    private fun batch(run: (DuckpanelClient) -> Unit): List<JsonObject> {
+    private fun batch(
+        performance: PerformanceOptions = PerformanceOptions(),
+        rate: Double = 1.0,
+        run: (DuckpanelClient) -> Unit,
+    ): List<JsonObject> {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val received = mutableListOf<JsonObject>()
         server.createContext("/v1/batch") { exchange ->
@@ -50,6 +55,8 @@ class PerformanceTest {
                     appVersion = "1",
                     ttl = buildJsonObject { put("days", 7) },
                     beforeSend = beforeSend,
+                    performance = performance,
+                    performanceSampleRate = rate,
                     logger = { warnings.add(it) },
                 )
             val platform = mapOf("\$device_model" to "M", "\$screen" to "1x1")
@@ -64,6 +71,49 @@ class PerformanceTest {
             server.stop(0)
         }
         return received
+    }
+
+    @Test fun performanceSwitches() {
+        val all = PerformanceKind.entries
+        batch { assertEquals(all, all.filter(it::measures)) }
+        batch(PerformanceOptions(frames = false)) {
+            assertEquals(all - PerformanceKind.FRAMES, all.filter(it::measures))
+        }
+        batch(PerformanceOptions(hangs = false), rate = 0.0) {
+            assertEquals(listOf(PerformanceKind.APP_START, PerformanceKind.WEB_VITALS), all.filter(it::measures))
+        }
+        assertTrue(warnings.isEmpty())
+    }
+
+    @Test fun sampleRateClamps() {
+        for (rate in listOf(1.5, -1.0, Double.NaN)) {
+            warnings.clear()
+            batch(rate = rate) { client ->
+                assertTrue(warnings.single().startsWith("duckpanel: performanceSampleRate"))
+                for (kind in PerformanceKind.entries) {
+                    val sampled = kind in listOf(PerformanceKind.SCREEN_LOAD, PerformanceKind.FRAMES, PerformanceKind.NETWORK)
+                    assertEquals(!sampled || rate != -1.0, client.measures(kind))
+                }
+            }
+        }
+    }
+
+    @Test fun sampleSurvivesRestartResetAndOptOut() {
+        fun sample(): Double {
+            val state = Json.parseToJsonElement(dir.resolve("state.json").readText()).jsonObject
+            return state.getValue("sample").jsonPrimitive.double
+        }
+
+        batch { }
+        val draw = sample()
+        assertTrue(draw >= 0 && draw < 1)
+        batch(rate = draw) {
+            assertTrue(!it.measures(PerformanceKind.FRAMES))
+            it.reset().join()
+            assertEquals(draw, sample())
+            it.optOut().join()
+            assertEquals(draw, sample())
+        }
     }
 
     @Test fun screenOnErrors() {
