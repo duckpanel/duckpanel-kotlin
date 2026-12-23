@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Android's crash handler no longer reports an uncaught CancellationException; it still passes it to the previous handler.
 - Android now names screens automatically from Activities and measures `$app_start`, `$screen_load`, `$frame_stats` and `$hang` (duration only). Set `hangThresholdMs` to adjust the threshold.
 - Add `DuckpanelInterceptor` to OkHttp clients for `$network_stats`. Use `networkName` to rename endpoints or exclude calls.
 - Measure custom timings with `time` and `timeEnd`.

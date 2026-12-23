@@ -15,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import java.net.InetSocketAddress
+import java.util.concurrent.CancellationException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.zip.GZIPInputStream
 
@@ -74,20 +75,41 @@ class CrashTest {
     }
 
     @Test fun persistsBeforeChainingAndReplaysOnce() {
+        checkReplay(Exception("crash"), reported = true)
+    }
+
+    @Test fun chainsCancellationWithoutReporting() {
+        checkReplay(CancellationException("x"), reported = false)
+    }
+
+    @Test fun chainsCancellationSubclassWithoutReporting() {
+        checkReplay(object : CancellationException("x") {}, reported = false)
+    }
+
+    @Test fun reportsWrappedCancellation() {
+        checkReplay(RuntimeException("outer", CancellationException("inner")), reported = true)
+    }
+
+    private fun checkReplay(
+        failure: Throwable,
+        reported: Boolean,
+    ) {
         val client = Duckpanel.init(app, "key", options)
         val thread = Thread()
-        val failure = Exception("crash")
         try {
             Thread.getDefaultUncaughtExceptionHandler()!!.uncaughtException(thread, failure)
             assertEquals(listOf(thread to failure), calls)
         } finally {
             client.close().join()
         }
+        assertEquals(reported, snapshot.orEmpty().contains("\$error"))
         // Restore exactly the bytes present at crash time, before graceful close.
-        app.filesDir
-            .walkTopDown()
-            .single { it.name == "state.json" }
-            .writeText(checkNotNull(snapshot))
+        snapshot?.let { state ->
+            app.filesDir
+                .walkTopDown()
+                .single { it.name == "state.json" }
+                .writeText(state)
+        }
         val bodies = LinkedBlockingQueue<String>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/batch") { exchange ->
@@ -101,6 +123,10 @@ class CrashTest {
             val endpoint = "http://127.0.0.1:" + server.address.port
             repeat(2) {
                 Duckpanel.init(app, "key", options.copy(endpoint = endpoint)).close().join()
+            }
+            if (!reported) {
+                assertEquals(0, bodies.size)
+                return
             }
             val event =
                 Json

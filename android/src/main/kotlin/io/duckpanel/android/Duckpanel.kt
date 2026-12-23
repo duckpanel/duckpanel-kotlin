@@ -19,6 +19,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import io.duckpanel.DuckpanelClient
 import io.duckpanel.DuckpanelOptions
 import java.security.MessageDigest
+import java.util.concurrent.CancellationException
 import kotlin.math.roundToInt
 
 object Duckpanel {
@@ -65,7 +66,7 @@ object Duckpanel {
                 Thread
                     .UncaughtExceptionHandler { thread, error ->
                         try {
-                            client.captureFatal(error)
+                            if (error !is CancellationException) client.captureFatal(error)
                         } finally {
                             previous?.uncaughtException(thread, error)
                         }
