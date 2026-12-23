@@ -371,6 +371,14 @@ class PerformanceTest {
         for (props in frames + call) assertTrue("\$session_id" !in props && "super" !in props)
     }
 
+    @Test fun closeDeliversOpenFrameWindow() {
+        batch { client ->
+            client.recordFrame(5.0)
+            client.close().get(10, SECONDS)
+            assertEquals(JsonPrimitive("\$frame_stats"), received.single()["event"])
+        }
+    }
+
     @Test fun summaryLimitsAndEarlyEnds() {
         batch { client ->
             repeat(11) {
