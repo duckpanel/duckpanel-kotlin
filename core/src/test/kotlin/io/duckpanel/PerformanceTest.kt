@@ -40,6 +40,7 @@ class PerformanceTest {
     private fun batch(
         performance: PerformanceOptions = PerformanceOptions(),
         rate: Double = 1.0,
+        threshold: Long = DuckpanelOptions().hangThresholdMs,
         run: (DuckpanelClient) -> Unit,
     ): List<JsonObject> {
         received.clear()
@@ -64,6 +65,7 @@ class PerformanceTest {
                     beforeSend = beforeSend,
                     performance = performance,
                     performanceSampleRate = rate,
+                    hangThresholdMs = threshold,
                     logger = { warnings.add(it) },
                 )
             val platform = mapOf("\$device_model" to "M", "\$screen" to "1x1")
@@ -82,6 +84,142 @@ class PerformanceTest {
             server.stop(0)
         }
         return received.toList()
+    }
+
+    private fun JsonObject.measurement(
+        name: String,
+        duration: Long,
+    ): JsonObject {
+        assertEquals(JsonPrimitive(name), this["event"])
+        val props = getValue("props").jsonObject
+        assertEquals(JsonPrimitive(duration), props["\$duration_ms"])
+        assertTrue("\$session_id" in props && "super" !in props)
+        return props
+    }
+
+    @Test fun startsAndHangsIgnoreSampling() {
+        val events =
+            batch(rate = 0.0) {
+                it.register(buildJsonObject { put("super", true) })
+                it.recordAppStart(812.4, "cold")
+                it.recordAppStart(60001.0, "warm")
+                it.recordHang(500.0)
+                it.screen("Home")
+                it.recordScreenLoad(240.0)
+            }
+        assertEquals(2, events.size)
+        assertEquals(JsonPrimitive("cold"), events.first().measurement("\$app_start", 812)["\$start_kind"])
+        assertTrue("\$screen_name" !in events.last().measurement("\$hang", 500))
+        assertTrue(warnings.isEmpty())
+    }
+
+    @Test fun invalidMeasurementsWarn() {
+        assertTrue(
+            batch {
+                it.recordAppStart(-1.0, "warm")
+                it.recordAppStart(Double.NaN, "cold")
+                it.recordAppStart(1.0, "hot")
+                it.screen("Home")
+                it.recordScreenLoad(-1.0)
+                it.recordHang(-5.0)
+            }.isEmpty(),
+        )
+        assertEquals(5, warnings.size)
+        assertTrue(warnings.all { it.startsWith("duckpanel: ") })
+    }
+
+    @Test fun screenLoadsRequireScreenAndExpireAfterOneMinute() {
+        val events =
+            batch {
+                it.recordScreenLoad(1.0)
+                it.screen("Home")
+                it.recordScreenLoad(60001.0)
+                repeat(61) { _ -> it.recordScreenLoad(240.0) }
+                now += 60_000
+                it.recordScreenLoad(241.0)
+            }
+        assertEquals(61, events.size)
+        events.dropLast(1).forEach {
+            assertEquals(JsonPrimitive("Home"), it.measurement("\$screen_load", 240)["\$screen_name"])
+        }
+        events.last().measurement("\$screen_load", 241)
+        assertTrue(warnings.isEmpty())
+    }
+
+    @Test fun hangsRespectThresholdAndSpacing() {
+        assertEquals(500L, DuckpanelOptions().hangThresholdMs)
+        val events =
+            batch {
+                it.recordHang(499.0)
+                it.screen("Feed")
+                it.recordHang(600.0)
+                it.recordHang(600.0)
+                now += 10_000
+                it.recordHang(700.0)
+            }
+        assertEquals(2, events.size)
+        assertEquals(JsonPrimitive("Feed"), events.first().measurement("\$hang", 600)["\$screen_name"])
+        events.last().measurement("\$hang", 700)
+        assertTrue(warnings.isEmpty())
+    }
+
+    @Test fun hangThresholdClampsAtStartup() {
+        batch(threshold = 100) {
+            it.sampled().join()
+            assertTrue("hangThresholdMs" in warnings.single())
+            it.recordHang(249.0)
+            it.recordHang(249.5)
+        }.single().measurement("\$hang", 250)
+    }
+
+    @Test fun disabledAndOptedOutMeasurementsAreDropped() {
+        fun record(client: DuckpanelClient) {
+            client.screen("Home")
+            client.recordAppStart(10.0, "warm")
+            client.recordScreenLoad(10.0)
+            client.recordHang(600.0)
+        }
+        val off = PerformanceOptions(appStart = false, screenLoad = false, hangs = false)
+        assertTrue(batch(off, run = ::record).isEmpty())
+        assertTrue(
+            batch {
+                it.optOut().join()
+                record(it)
+            }.isEmpty(),
+        )
+    }
+
+    @Test fun screenListenerRunsSynchronouslyAndCanBeRemoved() {
+        val calls = mutableListOf<Pair<String, Thread>>()
+        batch { client ->
+            client.onScreen { calls += it to Thread.currentThread() }
+            client.screen("A")
+            client.screen("")
+            assertEquals(listOf("A" to Thread.currentThread()), calls)
+            client.onScreen(null)
+            client.screen("B")
+            assertEquals(1, calls.size)
+        }
+    }
+
+    @Test fun throwingListenerCannotPreventScreenChange() {
+        val event =
+            batch {
+                it.onScreen { error("failure") }
+                it.screen("B")
+                it.recordScreenLoad(10.0)
+            }.single()
+        assertEquals(JsonPrimitive("B"), event.measurement("\$screen_load", 10)["\$screen_name"])
+    }
+
+    @Test fun closeRemovesScreenListener() {
+        var calls = 0
+        batch {
+            it.onScreen { calls++ }
+            it.close().join()
+            it.screen("B")
+        }
+        assertEquals(0, calls)
     }
 
     @Test fun measuringHooksAreSynthetic() {

@@ -44,6 +44,7 @@ data class DuckpanelOptions(
     val storageDirectory: File? = null,
     val performance: PerformanceOptions = PerformanceOptions(),
     val performanceSampleRate: Double = 1.0,
+    val hangThresholdMs: Long = 500,
     val logger: (String) -> Unit = { System.err.println(it) },
 ) {
     internal var requestTimeout = 30000L
@@ -121,6 +122,10 @@ class DuckpanelClient internal constructor(
     private val sessionClock: () -> Long,
     private val monotonicClock: () -> Double,
 ) {
+    @Volatile private var screenListener: ((String) -> Unit)? = null
+    private val screenLoads = ArrayDeque<Double>()
+    private val hangThreshold = options.hangThresholdMs.coerceAtLeast(250)
+    private var lastHang = Double.NEGATIVE_INFINITY
     private var currentScreen: String? = null
     private var summaries: Summaries? = null
     private var summaryTimer: ScheduledFuture<*>? = null
@@ -192,6 +197,7 @@ class DuckpanelClient internal constructor(
     public fun sampled(): CompletableFuture<Boolean> = inSample
 
     private fun start() {
+        if (hangThreshold != options.hangThresholdMs) options.warn("duckpanel: hangThresholdMs clamped to $hangThreshold")
         if (rate != options.performanceSampleRate) options.warn("duckpanel: performanceSampleRate clamped to $rate")
         if (threshold != options.flushAt) options.warn("duckpanel: flushAt clamped to $threshold")
         if (interval != options.flushInterval) options.warn("duckpanel: flushInterval clamped to $interval")
@@ -303,20 +309,32 @@ class DuckpanelClient internal constructor(
         return if (accepted) saved else closed
     }
 
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun onScreen(listener: ((String) -> Unit)?) {
+        synchronized(this) {
+            if (!stopped) screenListener = listener
+        }
+    }
+
     fun screen(name: String): CompletableFuture<Unit> {
         val time = System.currentTimeMillis()
-        return change {
-            if (name.isEmpty()) return@change options.warn("duckpanel: empty screen name, ignored")
-            val screen =
-                if (name.codePointCount(0, name.length) > 200) {
-                    options.warn("duckpanel: screen name shortened to 200 characters")
-                    name.substring(0, name.offsetByCodePoints(0, 200))
-                } else {
-                    name
-                }
-            currentScreen = screen
-            if (!optedOut) errors.screen(screen, time)
-        }
+        val saved =
+            change {
+                if (name.isEmpty()) return@change options.warn("duckpanel: empty screen name, ignored")
+                val screen =
+                    if (name.codePointCount(0, name.length) > 200) {
+                        options.warn("duckpanel: screen name shortened to 200 characters")
+                        name.substring(0, name.offsetByCodePoints(0, 200))
+                    } else {
+                        name
+                    }
+                currentScreen = screen
+                if (!optedOut) errors.screen(screen, time)
+            }
+        if (name.isNotEmpty()) screenListener?.let { listener -> runCatching { listener(name) }.getOrElse { Unit } }
+        return saved
     }
 
     fun time(name: String): CompletableFuture<Unit> {
@@ -359,8 +377,62 @@ class DuckpanelClient internal constructor(
     /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
     @DuckpanelInternal
     @JvmSynthetic
+    public fun recordAppStart(
+        ms: Double,
+        kind: String,
+    ) {
+        record(PerformanceKind.APP_START, ms) { _, duration ->
+            if (kind != "cold" && kind != "warm") return@record options.warn("duckpanel: invalid start kind, ignored")
+            if (duration > 60_000) return@record
+            val fields =
+                buildJsonObject {
+                    put("\$duration_ms", duration)
+                    put("\$start_kind", kind)
+                }
+            queuePerformance("\$app_start", fields)
+        }
+    }
+
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun recordScreenLoad(ms: Double) {
+        record(PerformanceKind.SCREEN_LOAD, ms) { now, duration ->
+            val screen = currentScreen ?: return@record
+            if (duration > 60_000) return@record
+            while (screenLoads.isNotEmpty() && now - screenLoads.first() >= 60_000) screenLoads.removeFirst()
+            if (screenLoads.size >= 60) return@record
+            screenLoads.addLast(now)
+            val fields =
+                buildJsonObject {
+                    put("\$duration_ms", duration)
+                    put("\$screen_name", screen)
+                }
+            queuePerformance("\$screen_load", fields)
+        }
+    }
+
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun recordHang(ms: Double) {
+        record(PerformanceKind.HANGS, ms) { now, duration ->
+            if (duration < hangThreshold || now - lastHang < 10_000) return@record
+            lastHang = now
+            val fields =
+                buildJsonObject {
+                    put("\$duration_ms", duration)
+                    currentScreen?.let { put("\$screen_name", it) }
+                }
+            queuePerformance("\$hang", fields)
+        }
+    }
+
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
     public fun recordFrame(ms: Double) {
-        record(PerformanceKind.FRAMES, ms) { window, duration -> window.frame(currentScreen ?: "unknown", duration) }
+        recordSummary(PerformanceKind.FRAMES, ms) { window, duration -> window.frame(currentScreen ?: "unknown", duration) }
     }
 
     /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
@@ -372,19 +444,29 @@ class DuckpanelClient internal constructor(
         ms: Double,
         failed: Boolean,
     ) {
-        record(PerformanceKind.NETWORK, ms) { window, duration -> window.call(endpoint, method, duration, failed) }
+        recordSummary(PerformanceKind.NETWORK, ms) { window, duration -> window.call(endpoint, method, duration, failed) }
     }
 
     private fun record(
         kind: PerformanceKind,
         ms: Double,
-        add: (Summaries, Long) -> Unit,
+        add: (Double, Long) -> Unit,
     ) {
         val now = monotonicClock()
         submit {
             if (optedOut || !measures(kind)) return@submit
             val duration = Math.round(ms)
             if (!ms.isFinite() || duration < 0) return@submit options.warn("duckpanel: invalid duration, ignored")
+            add(now, duration)
+        }
+    }
+
+    private fun recordSummary(
+        kind: PerformanceKind,
+        ms: Double,
+        add: (Summaries, Long) -> Unit,
+    ) {
+        record(kind, ms) { now, duration ->
             summaries?.let { if (Math.round(now - it.start) >= SUMMARY_WINDOW_MS) endWindow() }
             val window =
                 summaries ?: Summaries(now).also {
@@ -610,6 +692,7 @@ class DuckpanelClient internal constructor(
     @Synchronized fun close(): CompletableFuture<Unit> {
         if (!stopped) {
             stopped = true
+            screenListener = null
             worker.execute {
                 endWindow()
                 closingAt = System.currentTimeMillis()

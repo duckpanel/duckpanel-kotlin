@@ -23,6 +23,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -109,6 +110,7 @@ private fun JsonObject.options(): DuckpanelOptions {
                 else -> Double.NaN
             },
         storageDirectory = File(System.getenv("DUCKPANEL_CONFORMANCE_STATE_DIR")),
+        hangThresholdMs = get("hang_threshold_ms")?.jsonPrimitive?.double?.toLong() ?: defaults.hangThresholdMs,
         logger = ::warning,
         flushAt = get("flush_at")?.jsonPrimitive?.int ?: defaults.flushAt,
         flushInterval = get("flush_interval_ms")?.jsonPrimitive?.long ?: defaults.flushInterval,
@@ -146,6 +148,10 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
     val client = currentClient(::warning) ?: return JsonNull
     val props = command["props"]?.jsonObject ?: JsonObject(emptyMap())
     when (cmd) {
+        "perf_start" -> client.recordAppStart(command.getValue("duration_ms").jsonPrimitive.double, command.text("kind"))
+        "perf_screen" -> client.recordScreenLoad(command.getValue("duration_ms").jsonPrimitive.double)
+        "perf_hang" -> client.recordHang(command.getValue("duration_ms").jsonPrimitive.double)
+        "perf_frames" -> command.getValue("durations_ms").jsonArray.forEach { client.recordFrame(it.jsonPrimitive.double) }
         "screen" -> client.screen(command.text("name")).join()
         "route" -> client.screen(routeName(command.text("path"))).join()
         "time" -> client.time(command.text("name")).join()
