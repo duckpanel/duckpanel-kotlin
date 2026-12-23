@@ -176,15 +176,20 @@ class DuckpanelClient internal constructor(
         with(options.performance) {
             when (kind) {
                 PerformanceKind.APP_START -> appStart
-                PerformanceKind.SCREEN_LOAD -> screenLoad && sampled()
+                PerformanceKind.SCREEN_LOAD -> screenLoad && isSampled()
                 PerformanceKind.WEB_VITALS -> webVitals
                 PerformanceKind.HANGS -> hangs
-                PerformanceKind.FRAMES -> frames && sampled()
-                PerformanceKind.NETWORK -> network && sampled()
+                PerformanceKind.FRAMES -> frames && isSampled()
+                PerformanceKind.NETWORK -> network && isSampled()
             }
         }
 
-    private fun sampled(): Boolean = if (Thread.currentThread() === workerThread) inSample.getNow(false) else inSample.join()
+    private fun isSampled(): Boolean = if (Thread.currentThread() === workerThread) inSample.getNow(false) else inSample.join()
+
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun sampled(): CompletableFuture<Boolean> = inSample
 
     private fun start() {
         if (rate != options.performanceSampleRate) options.warn("duckpanel: performanceSampleRate clamped to $rate")
@@ -192,13 +197,17 @@ class DuckpanelClient internal constructor(
         if (interval != options.flushInterval) options.warn("duckpanel: flushInterval clamped to $interval")
         if (cap != options.maxQueuedEvents) options.warn("duckpanel: maxQueuedEvents clamped to $cap")
         worker.execute {
-            defaultTtl = validTtl(options.ttl, System.currentTimeMillis(), options::warn)
-            queue =
-                runCatching { storage.read() }.getOrElse {
-                    options.warn("duckpanel: cannot read state, starting empty")
-                    DeliveryQueue()
-                }
-            inSample.complete(queue.sample < rate)
+            try {
+                defaultTtl = validTtl(options.ttl, System.currentTimeMillis(), options::warn)
+                queue =
+                    runCatching { storage.read() }.getOrElse {
+                        options.warn("duckpanel: cannot read state, starting empty")
+                        DeliveryQueue()
+                    }
+                inSample.complete(queue.sample < rate)
+            } finally {
+                inSample.complete(false)
+            }
             if (optedOut) {
                 queue.discard()
                 save()
@@ -347,11 +356,17 @@ class DuckpanelClient internal constructor(
         }
     }
 
-    internal fun recordFrame(ms: Double) {
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun recordFrame(ms: Double) {
         record(PerformanceKind.FRAMES, ms) { window, duration -> window.frame(currentScreen ?: "unknown", duration) }
     }
 
-    internal fun recordCall(
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun recordCall(
         endpoint: String,
         method: String,
         ms: Double,
@@ -380,12 +395,16 @@ class DuckpanelClient internal constructor(
         }
     }
 
+    @OptIn(DuckpanelInternal::class)
     private fun scheduleSummary(delay: Long) {
         summaryTimer?.cancel(false)
         summaryTimer = worker.schedule({ checkDue() }, delay, MILLISECONDS)
     }
 
-    internal fun checkDue() {
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun checkDue() {
         val now = monotonicClock()
         submit {
             val window = summaries ?: return@submit

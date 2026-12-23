@@ -1,6 +1,9 @@
+@file:OptIn(DuckpanelInternal::class)
+
 package io.duckpanel.conformance
 
 import io.duckpanel.Duckpanel
+import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
 import io.duckpanel.PerformanceOptions
 import io.duckpanel.SDK_NAME
@@ -64,6 +67,7 @@ fun main() {
             runCatching {
                 if (command.text("cmd") == "clock") {
                     now += command.getValue("advance_ms").jsonPrimitive.double
+                    sdk.currentClient {}?.checkDue()
                     JsonNull
                 } else {
                     sdk.execute(command)

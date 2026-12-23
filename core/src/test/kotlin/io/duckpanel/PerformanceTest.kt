@@ -12,8 +12,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.spi.ToolProvider
 import java.util.zip.GZIPInputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,6 +26,7 @@ import kotlin.test.assertTrue
 internal val reservedNames =
     listOf("\$error", "\$timing", "\$app_start", "\$screen_load", "\$web_vitals", "\$hang", "\$frame_stats", "\$network_stats")
 
+@OptIn(DuckpanelInternal::class)
 class PerformanceTest {
     @TempDir lateinit var dir: File
     private var now = 0.0
@@ -77,6 +82,51 @@ class PerformanceTest {
             server.stop(0)
         }
         return received.toList()
+    }
+
+    @Test fun measuringHooksAreSynthetic() {
+        val methods = DuckpanelClient::class.java.methods
+        for (name in listOf("recordFrame", "recordCall", "checkDue", "sampled")) {
+            assertTrue(methods.single { it.name == name }.isSynthetic, name)
+        }
+    }
+
+    @Test fun measuringHooksRequireOptIn() {
+        // RequiresOptIn has binary retention, so reflection cannot read its level.
+        val output = StringWriter()
+        val writer = PrintWriter(output)
+        val javap = ToolProvider.findFirst("javap").orElseThrow()
+        val marker = DuckpanelClient::class.java.getResource("DuckpanelInternal.class")!!
+        assertEquals(0, javap.run(writer, writer, "-v", marker.toString()))
+        assertTrue(output.toString().contains("level=Lkotlin/RequiresOptIn\$Level;.ERROR"))
+    }
+
+    @Test fun samplingReturnsWhileStartupIsPending() {
+        val release = CountDownLatch(1)
+        val options =
+            DuckpanelOptions(
+                "http://127.0.0.1",
+                storageDirectory = dir,
+                ttl = JsonPrimitive("invalid"),
+                logger = { release.await(5, SECONDS) },
+            )
+        val client = Duckpanel().init("key", options)
+        try {
+            val decision = client.sampled()
+            assertTrue(!decision.isDone)
+            release.countDown()
+            assertEquals(true, decision.get(5, SECONDS))
+        } finally {
+            release.countDown()
+            client.close().get(5, SECONDS)
+        }
+    }
+
+    @Test fun samplingDecision() {
+        batch(rate = 1.0) { assertEquals(true, it.sampled().get(5, SECONDS)) }
+        batch(rate = 0.0) { assertEquals(false, it.sampled().get(5, SECONDS)) }
+        val refused = Duckpanel().init("key", DuckpanelOptions("invalid", storageDirectory = dir, logger = {}))
+        assertEquals(false, refused.sampled().get(5, SECONDS))
     }
 
     @Test fun performanceSwitches() {
