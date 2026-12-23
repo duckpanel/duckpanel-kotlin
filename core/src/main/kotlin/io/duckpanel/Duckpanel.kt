@@ -212,7 +212,7 @@ class DuckpanelClient internal constructor(
     /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
     @DuckpanelInternal
     @JvmSynthetic
-    public fun sampled(): CompletableFuture<Boolean> = inSample
+    public fun sampled(): CompletableFuture<Boolean> = inSample.thenApply { it }
 
     private fun start() {
         if (hangThreshold != options.hangThresholdMs) options.warn("duckpanel: hangThresholdMs clamped to $hangThreshold")

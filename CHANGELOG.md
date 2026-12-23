@@ -7,7 +7,8 @@
 - Measure custom timings with `time` and `timeEnd`.
 - Set the current screen with `screen`. Error reports now include `$mechanism` and, when available, `$screen_name`.
 - `track` now refuses `$timing`, `$app_start`, `$screen_load`, `$web_vitals`, `$hang`, `$frame_stats` and `$network_stats` alongside `$error`.
-- Added `performance` and `performanceSampleRate` to `DuckpanelOptions`. Recompile Kotlin code built against 0.1.0 because the generated constructor and `copy` signatures changed.
+- Members marked `@DuckpanelInternal` are not part of the supported API.
+- Added `performance`, `performanceSampleRate`, `hangThresholdMs` and `networkName` before `logger` in `DuckpanelOptions`. Recompile Kotlin code built against 0.1.0 because the generated constructor and `copy` signatures changed.
 
 ## 0.1.0 (2026-12-21)
 

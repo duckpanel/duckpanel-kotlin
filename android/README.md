@@ -136,6 +136,9 @@ with the Fragment's route. Duckpanel doesn't hook Fragments automatically.
 
 Import `io.duckpanel.android.DuckpanelInterceptor` and add this line to
 each OkHttp client builder you want to measure.
+Use `addInterceptor` to register an application interceptor so a redirected
+or retried call counts once. Avoid `addNetworkInterceptor`, which runs for
+each network exchange.
 
 ```kotlin
 .addInterceptor(DuckpanelInterceptor(analytics))

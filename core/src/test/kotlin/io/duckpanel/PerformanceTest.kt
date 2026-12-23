@@ -240,6 +240,7 @@ class PerformanceTest {
     }
 
     @Test fun measuringHooksAreSynthetic() {
+        assertTrue(Class.forName("io.duckpanel.NamingKt").getMethod("endpointName", String::class.java).isSynthetic)
         val methods = DuckpanelClient::class.java.methods
         for (name in listOf("recordFrame", "recordCall", "checkDue", "sampled")) {
             assertTrue(methods.single { it.name == name }.isSynthetic, name)
@@ -269,8 +270,10 @@ class PerformanceTest {
         try {
             val decision = client.sampled()
             assertTrue(!decision.isDone)
+            assertTrue(decision.complete(false))
+            val actual = client.sampled()
             release.countDown()
-            assertEquals(true, decision.get(5, SECONDS))
+            assertEquals(true, actual.get(5, SECONDS))
         } finally {
             release.countDown()
             client.close().get(5, SECONDS)

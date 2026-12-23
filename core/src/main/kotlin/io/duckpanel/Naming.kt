@@ -20,6 +20,7 @@ fun routeName(route: String): String =
 
 /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
 @DuckpanelInternal
+@JvmSynthetic
 fun endpointName(url: String): String? {
     val uri = runCatching { URI(url) }.getOrNull() ?: return null
     val defaultPort =
