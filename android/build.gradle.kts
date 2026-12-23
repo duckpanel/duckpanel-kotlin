@@ -19,6 +19,7 @@ android {
     compileSdk = 37
     defaultConfig {
         minSdk = 24
+        consumerProguardFiles("consumer-rules.pro")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -31,6 +32,8 @@ dependencies {
     api(project(":core"))
     api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("androidx.lifecycle:lifecycle-process:2.9.4")
+    compileOnly("com.squareup.okhttp3:okhttp:5.1.0")
+    testImplementation("com.squareup.okhttp3:okhttp:5.1.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
 }

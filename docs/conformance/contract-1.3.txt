@@ -64,7 +64,7 @@ PASS C-PERF-1
 PASS C-PERF-2
 PASS C-PERF-5
 PASS C-PERF-3
-SKIP C-PERF-4 missing capability network
+PASS C-PERF-4
 PASS C-PERF-6
 SKIP C-HANG-1 missing capability hang_errors
 SKIP C-HANG-2 missing capability exit_reasons

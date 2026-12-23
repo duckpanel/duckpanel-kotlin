@@ -50,6 +50,7 @@ fun main() {
                     add("app_start")
                     add("screen_load")
                     add("frames")
+                    add("network")
                     add("hangs")
                 },
             )
@@ -208,7 +209,7 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
     }
     // Wait for the worker to run the recorder's task so its warnings precede the reply.
     when (cmd) {
-        "perf_start", "perf_screen", "perf_hang", "perf_frames" -> client.hasOptedOut().join()
+        "perf_start", "perf_screen", "perf_hang", "perf_frames", "perf_calls" -> client.hasOptedOut().join()
     }
     return JsonNull
 }
