@@ -3,9 +3,10 @@ package io.duckpanel
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.double
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -51,7 +52,7 @@ internal class DeliveryQueue(
 ) {
     val events = ArrayDeque<JsonObject>()
     val batches = ArrayDeque<Batch>()
-    val sample = saved?.get("sample")?.jsonPrimitive?.double ?: Random.nextDouble()
+    val sample = (saved?.get("sample") as? JsonPrimitive)?.doubleOrNull?.takeIf { it in 0.0..1.0 } ?: Random.nextDouble()
     var sequence = saved?.get("sequence")?.jsonPrimitive?.long ?: 0L
     private var batched = 0
     var dropped = 0

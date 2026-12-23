@@ -297,7 +297,6 @@ class DuckpanelClient internal constructor(
     fun screen(name: String): CompletableFuture<Unit> {
         val time = System.currentTimeMillis()
         return change {
-            if (optedOut) return@change
             if (name.isEmpty()) return@change options.warn("duckpanel: empty screen name, ignored")
             val screen =
                 if (name.codePointCount(0, name.length) > 200) {
@@ -307,7 +306,7 @@ class DuckpanelClient internal constructor(
                     name
                 }
             currentScreen = screen
-            errors.screen(screen, time)
+            if (!optedOut) errors.screen(screen, time)
         }
     }
 

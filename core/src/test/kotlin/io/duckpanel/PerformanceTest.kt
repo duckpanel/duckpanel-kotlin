@@ -122,6 +122,35 @@ class PerformanceTest {
         }
     }
 
+    @Test fun invalidSamplePreservesQueue() {
+        val file = dir.resolve("state.json")
+        for (field in listOf(""""sample":"x",""", """"sample":2,""", "")) {
+            file.writeText("""{$field"events":[{"event":"queued"}],"batches":[],"dropped":0}""")
+            val events = batch { }
+            assertEquals(listOf(JsonPrimitive("queued")), events.map { it["event"] })
+            val state = Json.parseToJsonElement(file.readText()).jsonObject
+            val draw = state.getValue("sample").jsonPrimitive.double
+            assertTrue(draw >= 0 && draw < 1)
+        }
+    }
+
+    @Test fun optedOutScreenUpdatesWithoutCrumbs() {
+        val ducks = "🦆".repeat(200)
+        for (name in listOf("B", ducks + "x")) {
+            val report =
+                batch { client ->
+                    client.optOut()
+                    client.screen(name)
+                    client.screen("")
+                    client.optIn()
+                    client.captureError(Exception("after consent"))
+                }.single().getValue("props").jsonObject
+            assertEquals(JsonPrimitive(if (name == "B") "B" else ducks), report["\$screen_name"])
+            assertTrue(report.getValue("\$trail").jsonArray.isEmpty())
+        }
+        assertEquals(3, warnings.size)
+    }
+
     @Test fun screenOnErrors() {
         val reports =
             batch { client ->
@@ -181,7 +210,6 @@ class PerformanceTest {
                 client.captureError(Exception("reset"))
                 client.flush().join()
                 client.optOut()
-                client.screen("ignored")
                 client.optIn()
                 client.captureError(Exception("opted in"))
             }.map { it.getValue("props").jsonObject }
