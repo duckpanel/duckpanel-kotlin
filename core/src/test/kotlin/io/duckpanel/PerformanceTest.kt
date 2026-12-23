@@ -26,6 +26,8 @@ class PerformanceTest {
     @TempDir lateinit var dir: File
     private var now = 0.0
     private var wall = 0L
+    private val received = mutableListOf<JsonObject>()
+    private var sessionReads = 0
     private val warnings = mutableListOf<String>()
 
     private var beforeSend: ((JsonObject) -> JsonObject?)? = null
@@ -35,8 +37,8 @@ class PerformanceTest {
         rate: Double = 1.0,
         run: (DuckpanelClient) -> Unit,
     ): List<JsonObject> {
+        received.clear()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val received = mutableListOf<JsonObject>()
         server.createContext("/v1/batch") { exchange ->
             exchange.use {
                 val body = GZIPInputStream(it.requestBody).reader(Charsets.UTF_8).readText()
@@ -60,7 +62,11 @@ class PerformanceTest {
                     logger = { warnings.add(it) },
                 )
             val platform = mapOf("\$device_model" to "M", "\$screen" to "1x1")
-            val client = Duckpanel({ wall }, { now }).init("key", options, platform, "production")
+            val client =
+                Duckpanel({
+                    sessionReads++
+                    wall
+                }, { now }).init("key", options, platform, "production")
             try {
                 run(client)
                 client.flush().join()
@@ -70,7 +76,7 @@ class PerformanceTest {
         } finally {
             server.stop(0)
         }
-        return received
+        return received.toList()
     }
 
     @Test fun performanceSwitches() {
@@ -331,5 +337,90 @@ class PerformanceTest {
         client.time("a").join()
         client.timeEnd("a").join()
         assertEquals(List(2) { "duckpanel: call before init, ignored" }, warnings)
+    }
+
+    @Test fun minuteFromFirstMeasurement() {
+        batch { client ->
+            client.register(buildJsonObject { put("super", true) }).join()
+            val reads = sessionReads
+            now = 12000.0
+            client.recordFrame(4.49)
+            client.screen("home")
+            client.recordFrame(4.5)
+            client.recordCall("items", "get", 10.0, true)
+            client.recordCall("items", "GET", 11.0, false)
+            now += 59999
+            client.checkDue()
+            client.flush().join()
+            assertTrue(received.isEmpty())
+            now++
+            client.checkDue()
+            client.flush().join()
+            assertEquals(3, received.size)
+            assertEquals(reads, sessionReads)
+        }
+        val frames = received.filter { it["event"] == JsonPrimitive("\$frame_stats") }.map { it.getValue("props").jsonObject }
+        assertEquals(listOf(JsonPrimitive("unknown"), JsonPrimitive("home")), frames.map { it["\$scene"] })
+        assertEquals(JsonPrimitive(1), frames.first().getValue("\$buckets").jsonArray[0])
+        assertEquals(JsonPrimitive(1), frames.last().getValue("\$buckets").jsonArray[1])
+        val call = received.single { it["event"] == JsonPrimitive("\$network_stats") }.getValue("props").jsonObject
+        assertEquals(JsonPrimitive("items"), call["\$endpoint"])
+        assertEquals(JsonPrimitive("GET"), call["\$method"])
+        assertEquals(JsonPrimitive(1), call["\$failed"])
+        assertEquals(listOf(JsonPrimitive(1), JsonPrimitive(1)), call.getValue("\$buckets").jsonArray.take(2))
+        for (props in frames + call) assertTrue("\$session_id" !in props && "super" !in props)
+    }
+
+    @Test fun summaryLimitsAndEarlyEnds() {
+        batch { client ->
+            repeat(11) {
+                client.screen("scene$it")
+                client.recordFrame(1.0)
+            }
+            client.background()
+            client.flush().join()
+            assertEquals(11, received.size)
+            assertEquals(JsonPrimitive("other"), received.last().getValue("props").jsonObject["\$scene"])
+            repeat(51) { client.recordCall("item$it", "post", 1.0, false) }
+        }
+        assertEquals(62, received.size)
+        val other = received.last().getValue("props").jsonObject
+        assertEquals(JsonPrimitive("other"), other["\$endpoint"])
+        assertEquals(JsonPrimitive("OTHER"), other["\$method"])
+    }
+
+    @Test fun invalidMeasurements() {
+        batch {
+            it.recordFrame(-1.0)
+            it.recordCall("items", "get", Double.NaN, true)
+            it.recordFrame(Double.POSITIVE_INFINITY)
+            it.recordFrame(1.0)
+        }
+        assertEquals(3, warnings.size)
+        assertTrue(warnings.all { it.startsWith("duckpanel: ") })
+        val buckets =
+            received
+                .single()
+                .getValue("props")
+                .jsonObject
+                .getValue("\$buckets")
+                .jsonArray
+        assertEquals(1, buckets.sumOf { it.jsonPrimitive.content.toInt() })
+    }
+
+    @Test fun disabledAndDiscardedWindows() {
+        fun record(client: DuckpanelClient) {
+            client.recordFrame(1.0)
+            client.recordCall("items", "get", 5.0, false)
+        }
+        assertTrue(batch(PerformanceOptions(frames = false, network = false), run = ::record).isEmpty())
+        assertTrue(batch(rate = 0.0, run = ::record).isEmpty())
+        batch {
+            record(it)
+            it.optOut()
+            record(it)
+            it.optIn()
+        }
+        assertTrue(received.isEmpty())
     }
 }

@@ -122,6 +122,8 @@ class DuckpanelClient internal constructor(
     private val monotonicClock: () -> Double,
 ) {
     private var currentScreen: String? = null
+    private var summaries: Summaries? = null
+    private var summaryTimer: ScheduledFuture<*>? = null
     private val timers = LinkedHashMap<String, Double>()
     private val errors = ErrorReports(options)
     private var workerThread: Thread? = null
@@ -346,6 +348,79 @@ class DuckpanelClient internal constructor(
         }
     }
 
+    internal fun recordFrame(ms: Double) {
+        record(PerformanceKind.FRAMES, ms) { window, duration -> window.frame(currentScreen ?: "unknown", duration) }
+    }
+
+    internal fun recordCall(
+        endpoint: String,
+        method: String,
+        ms: Double,
+        failed: Boolean,
+    ) {
+        record(PerformanceKind.NETWORK, ms) { window, duration -> window.call(endpoint, method, duration, failed) }
+    }
+
+    private fun record(
+        kind: PerformanceKind,
+        ms: Double,
+        add: (Summaries, Long) -> Unit,
+    ) {
+        val now = monotonicClock()
+        submit {
+            if (optedOut || !measures(kind)) return@submit
+            val duration = Math.round(ms)
+            if (!ms.isFinite() || duration < 0) return@submit options.warn("duckpanel: invalid duration, ignored")
+            summaries?.let { if (Math.round(now - it.start) >= SUMMARY_WINDOW_MS) endWindow() }
+            val window =
+                summaries ?: Summaries(now).also {
+                    summaries = it
+                    scheduleSummary(SUMMARY_WINDOW_MS)
+                }
+            add(window, duration)
+        }
+    }
+
+    private fun scheduleSummary(delay: Long) {
+        summaryTimer?.cancel(false)
+        summaryTimer = worker.schedule({ checkDue() }, delay, MILLISECONDS)
+    }
+
+    internal fun checkDue() {
+        val now = monotonicClock()
+        submit {
+            val window = summaries ?: return@submit
+            val remaining = SUMMARY_WINDOW_MS - Math.round(now - window.start)
+            if (remaining <= 0) endWindow() else scheduleSummary(remaining)
+        }
+    }
+
+    private fun endWindow(discard: Boolean = false) {
+        val window = summaries ?: return
+        summaries = null
+        summaryTimer?.cancel(false)
+        summaryTimer = null
+        if (discard) return
+        for ((scene, histogram) in window.frames) {
+            val fields =
+                buildJsonObject {
+                    put("\$scene", scene)
+                    put("\$buckets", histogram.buckets())
+                }
+            queuePerformance("\$frame_stats", fields, summary = true)
+        }
+        for ((pair, histogram) in window.calls) {
+            val fields =
+                buildJsonObject {
+                    put("\$endpoint", pair.first)
+                    put("\$method", pair.second)
+                    put("\$buckets", histogram.buckets())
+                    put("\$failed", histogram.failed)
+                }
+            queuePerformance("\$network_stats", fields, summary = true)
+        }
+    }
+
     private fun queuePerformance(
         event: String,
         fields: JsonObject,
@@ -465,6 +540,7 @@ class DuckpanelClient internal constructor(
         change {
             errors.clear()
             timers.clear()
+            endWindow(discard = true)
             queue.choice = true
             wake?.cancel(false)
             queue.discard()
@@ -490,7 +566,11 @@ class DuckpanelClient internal constructor(
 
     /** Wait for local persistence only. HTTP runs independently on the transport thread. */
     fun background() {
-        val saved = change { drain() }
+        val saved =
+            change {
+                endWindow()
+                drain()
+            }
         if (Thread.currentThread() !== workerThread && saved !== closed) saved.join()
     }
 
@@ -513,6 +593,7 @@ class DuckpanelClient internal constructor(
         if (!stopped) {
             stopped = true
             worker.execute {
+                endWindow()
                 closingAt = System.currentTimeMillis()
                 drain()
             }
