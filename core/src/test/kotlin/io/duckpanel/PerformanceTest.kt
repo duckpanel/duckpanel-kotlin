@@ -2,9 +2,13 @@ package io.duckpanel
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.net.InetSocketAddress
@@ -12,42 +16,197 @@ import java.util.concurrent.TimeUnit.SECONDS
 import java.util.zip.GZIPInputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 internal val reservedNames =
     listOf("\$error", "\$timing", "\$app_start", "\$screen_load", "\$web_vitals", "\$hang", "\$frame_stats", "\$network_stats")
 
 class PerformanceTest {
-    @Test
-    fun onlySdkCanSendReservedEvents(
-        @TempDir dir: File,
-    ) {
+    @TempDir lateinit var dir: File
+    private var now = 0.0
+    private var wall = 0L
+    private val warnings = mutableListOf<String>()
+
+    private fun batch(run: (DuckpanelClient) -> Unit): List<JsonObject> {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val names = mutableListOf<String>()
+        val received = mutableListOf<JsonObject>()
         server.createContext("/v1/batch") { exchange ->
             exchange.use {
                 val body = GZIPInputStream(it.requestBody).reader(Charsets.UTF_8).readText()
                 val batch = Json.parseToJsonElement(body).jsonObject
                 val events = batch.getValue("events").jsonArray
-                names.addAll(events.map { event -> event.jsonObject["event"]!!.jsonPrimitive.content })
+                received.addAll(events.map { event -> event.jsonObject })
                 it.sendResponseHeaders(202, -1)
             }
         }
         server.start()
         try {
-            val options = DuckpanelOptions("http://127.0.0.1:${server.address.port}/", storageDirectory = dir)
-            val client = Duckpanel().init("key", options)
-            for (name in reservedNames) client.track(name)
-            client.track("valid")
-            client.identify("u")
-            val props = Json.parseToJsonElement("""{"level":1}""").jsonObject
-            client.setUserProperties(props)
-            client.setOnce(props)
-            client.increment("n")
-            client.captureError(Exception("test"))
-            client.close().get(10, SECONDS)
+            val options =
+                DuckpanelOptions(
+                    "http://127.0.0.1:${server.address.port}/",
+                    storageDirectory = dir,
+                    appVersion = "1",
+                    ttl = buildJsonObject { put("days", 7) },
+                    logger = { warnings.add(it) },
+                )
+            val platform = mapOf("\$device_model" to "M", "\$screen" to "1x1")
+            val client = Duckpanel({ wall }, { now }).init("key", options, platform, "production")
+            try {
+                run(client)
+                client.flush().join()
+            } finally {
+                client.close().get(10, SECONDS)
+            }
         } finally {
             server.stop(0)
         }
+        return received
+    }
+
+    @Test fun onlySdkCanSendReservedEvents() {
+        val events =
+            batch { client ->
+                for (name in reservedNames) client.track(name)
+                client.track("valid")
+                client.identify("u")
+                val props = Json.parseToJsonElement("""{"level":1}""").jsonObject
+                client.setUserProperties(props)
+                client.setOnce(props)
+                client.increment("n")
+                client.captureError(Exception("test"))
+            }
+        val names = events.map { it.getValue("event").jsonPrimitive.content }
         assertEquals(listOf("valid", "\$identify", "\$set", "\$set_once", "\$add", "\$error"), names)
+    }
+
+    @Test fun checkoutUsesMonotonicTimeAndOnlyPerformanceProperties() {
+        val event =
+            batch { client ->
+                client.register(
+                    buildJsonObject {
+                        put("plan", "paid")
+                        put("\$platform", "super")
+                    },
+                )
+                client.time("checkout").join()
+                wall += 864_000_000
+                now += 1234
+                client.timeEnd("checkout", buildJsonObject { put("cart", 3) })
+            }.single()
+        assertEquals(JsonPrimitive("\$timing"), event["event"])
+        assertEquals(JsonPrimitive(7), event["ttl_days"])
+        val props = event.getValue("props").jsonObject
+        assertEquals(
+            setOf(
+                "\$name",
+                "\$duration_ms",
+                "cart",
+                "\$platform",
+                "\$os",
+                "\$os_version",
+                "\$app_version",
+                "\$device_model",
+                "\$session_id",
+            ),
+            props.keys,
+        )
+        assertEquals(JsonPrimitive("checkout"), props["\$name"])
+        assertEquals(JsonPrimitive(1234), props["\$duration_ms"])
+        assertEquals(JsonPrimitive(3), props["cart"])
+        assertEquals(JsonPrimitive("M"), props["\$device_model"])
+        assertTrue(props["\$platform"] != JsonPrimitive("super"))
+    }
+
+    @Test fun restartAndCapacity() {
+        val events =
+            batch { client ->
+                client.timeEnd("missing").join()
+                assertEquals(1, warnings.size)
+                client.time("a")
+                now += 100
+                client.time("a").join()
+                assertEquals(2, warnings.size)
+                now += 50
+                client.timeEnd("a")
+                repeat(100) { client.time("t$it") }
+                client.time("t100").join()
+                assertEquals(3, warnings.size)
+                client.timeEnd("t100").join()
+                assertEquals(4, warnings.size)
+                client.timeEnd("t0")
+            }
+        assertEquals(
+            listOf("a", "t0"),
+            events.map {
+                it
+                    .getValue("props")
+                    .jsonObject
+                    .getValue("\$name")
+                    .jsonPrimitive.content
+            },
+        )
+        assertEquals(JsonPrimitive(50), events.first().getValue("props").jsonObject["\$duration_ms"])
+    }
+
+    @Test fun durationLimitAndRounding() {
+        val events =
+            batch { client ->
+                for (delta in listOf(86_400_001.0, 86_400_000.0, 1.6)) {
+                    client.time("a")
+                    now += delta
+                    client.timeEnd("a")
+                }
+            }
+        assertEquals(1, warnings.size)
+        assertEquals(
+            listOf(86400000, 2),
+            events.map {
+                it
+                    .getValue("props")
+                    .jsonObject
+                    .getValue("\$duration_ms")
+                    .jsonPrimitive.content
+                    .toInt()
+            },
+        )
+    }
+
+    @Test fun invalidNamesAndProperties() {
+        val events =
+            batch { client ->
+                for (name in listOf("", "a".repeat(256))) {
+                    client.time(name)
+                    client.timeEnd(name)
+                }
+                for (key in listOf("\$x", "\$name", "\$duration_ms", "oversized")) {
+                    client.time("a")
+                    client.timeEnd("a", buildJsonObject { put(key, if (key == "oversized") "a".repeat(8193) else "x") })
+                }
+            }
+        assertTrue(events.isEmpty())
+        assertEquals(8, warnings.size)
+    }
+
+    @Test fun optOutClearsAndIgnoresTimers() {
+        val events =
+            batch { client ->
+                client.time("a")
+                client.optOut()
+                client.time("b")
+                client.timeEnd("b").join()
+                assertTrue(warnings.isEmpty())
+                client.optIn()
+                client.timeEnd("a")
+            }
+        assertTrue(events.isEmpty())
+        assertTrue(warnings.single().contains("not running"))
+    }
+
+    @Test fun refusedEndpointWarnsForBothCalls() {
+        val client = Duckpanel().init("key", DuckpanelOptions("invalid") { warnings.add(it) })
+        warnings.clear()
+        client.time("a").join()
+        client.timeEnd("a").join()
+        assertEquals(List(2) { "duckpanel: call before init, ignored" }, warnings)
     }
 }

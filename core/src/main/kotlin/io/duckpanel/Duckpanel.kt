@@ -63,6 +63,7 @@ fun resolveEndpoint(
 /** The session clock returns milliseconds and is independent of delivery deadlines. */
 class Duckpanel(
     private val sessionClock: () -> Long = System::currentTimeMillis,
+    private val monotonicClock: () -> Double = { System.nanoTime() / 1e6 },
 ) {
     companion object {
         const val DEFAULT_ENDPOINT = "https://ingest.duckpanel.io"
@@ -94,7 +95,7 @@ class Duckpanel(
         val endpoint = resolveEndpoint(options.endpoint, options::warn)
         val environment = if (options.environment === defaultProduction) defaultEnvironment else options.environment
         val resolved = options.copy(endpoint = endpoint, environment = environment).also { it.requestTimeout = options.requestTimeout }
-        return DuckpanelClient(projectKey, resolved, platformProperties, sessionClock).also {
+        return DuckpanelClient(projectKey, resolved, platformProperties, sessionClock, monotonicClock).also {
             if (endpoint != null) client = it
         }
     }
@@ -104,8 +105,10 @@ class DuckpanelClient internal constructor(
     key: String,
     private val options: DuckpanelOptions,
     platformProperties: Map<String, String>,
-    private val sessionClock: () -> Long = System::currentTimeMillis,
+    private val sessionClock: () -> Long,
+    private val monotonicClock: () -> Double,
 ) {
+    private val timers = LinkedHashMap<String, Double>()
     private val errors = ErrorReports(options)
     private var workerThread: Thread? = null
     private val worker =
@@ -256,6 +259,64 @@ class DuckpanelClient internal constructor(
         return if (accepted) saved else closed
     }
 
+    fun time(name: String): CompletableFuture<Unit> {
+        val start = monotonicClock()
+        return change {
+            if (optedOut) return@change
+            if (name.codePointCount(0, name.length) !in 1..255) {
+                options.warn("duckpanel: timer name must contain 1 to 255 characters, ignored")
+                return@change
+            }
+            if (name in timers) {
+                options.warn("duckpanel: timer already running, restarting")
+            } else if (timers.size >= 100) {
+                options.warn("duckpanel: 100 timers already running, ignored")
+                return@change
+            }
+            timers[name] = start
+        }
+    }
+
+    fun timeEnd(
+        name: String,
+        props: JsonObject = JsonObject(emptyMap()),
+    ): CompletableFuture<Unit> {
+        val end = monotonicClock()
+        return change {
+            if (optedOut) return@change
+            val start = timers.remove(name) ?: return@change options.warn("duckpanel: timer not running, ignored")
+            val duration = Math.round(end - start)
+            if (duration !in 0L..86_400_000L) return@change options.warn("duckpanel: timer duration outside 0 to 24 hours, ignored")
+            val fields =
+                buildJsonObject {
+                    put("\$name", name)
+                    put("\$duration_ms", duration)
+                }
+            queuePerformance("\$timing", fields, props)
+        }
+    }
+
+    private fun queuePerformance(
+        event: String,
+        fields: JsonObject,
+        caller: JsonObject = JsonObject(emptyMap()),
+        summary: Boolean = false,
+    ) {
+        if (optedOut) return
+        if (caller.keys.any { it.startsWith('$') }) return options.warn("duckpanel: reserved timing property, ignored")
+        val time = System.currentTimeMillis()
+        val merged =
+            buildJsonObject {
+                for (key in listOf("\$platform", "\$os", "\$os_version", "\$app_version", "\$device_model")) {
+                    auto[key]?.let { put(key, it) }
+                }
+                if (!summary) put("\$session_id", session.at(sessionClock()))
+                caller.forEach { (key, value) -> put(key, value) }
+                fields.forEach { (key, value) -> put(key, value) }
+            }
+        if (validEvent(event, merged, options::warn)) append(event, time, merged, defaultTtl?.eventDays(time))
+    }
+
     private fun enqueue(
         event: String,
         props: JsonObject,
@@ -353,6 +414,7 @@ class DuckpanelClient internal constructor(
     fun optOut() =
         change {
             errors.clear()
+            timers.clear()
             queue.choice = true
             wake?.cancel(false)
             queue.discard()

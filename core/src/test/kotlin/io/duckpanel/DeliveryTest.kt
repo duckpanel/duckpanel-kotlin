@@ -665,7 +665,7 @@ class DeliveryTest {
 
     @Test fun foregroundRefreshesIdleTimeAndCloseReleasesObserver() {
         var now = 0L
-        val client = Duckpanel { now }.init("a&b", options())
+        val client = Duckpanel(sessionClock = { now }).init("a&b", options())
         val removed = CountDownLatch(1)
         client.onClosed { removed.countDown() }
         client.track("first")
