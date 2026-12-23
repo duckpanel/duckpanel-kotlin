@@ -17,11 +17,17 @@ internal class Measuring(
     private val client: DuckpanelClient,
     private val options: PerformanceOptions,
     private val clock: () -> Long = SystemClock::uptimeMillis,
+    private val processStart: Long,
+    coldCandidate: Boolean,
 ) : Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
     private var lastName: String? = null
     private var resumed: Activity? = null
     private var pending: Long? = null
+    private var cold = options.appStart && coldCandidate
+    private var background = false
+    private var startTime: Long? = null
+    private val awaitingDraw get() = pending != null || startTime != null
     private var cancel: (() -> Unit)? = null
 
     @Volatile private var started = 0
@@ -53,6 +59,7 @@ internal class Measuring(
         started = 0
         resumed = null
         pending = null
+        startTime = null
         cancel?.invoke()
         cancel = null
     }
@@ -63,12 +70,19 @@ internal class Measuring(
     }
 
     private fun watch(activity: Activity) {
-        if (pending == null || cancel != null) return
+        if (!awaitingDraw || cancel != null) return
         cancel =
             whenDrawn(activity) { draw ->
                 cancel = null
                 val from = pending
                 pending = null
+                val start = startTime
+                startTime = null
+                if (start != null) {
+                    val kind = if (cold) "cold" else "warm"
+                    cold = false
+                    safely { client.recordAppStart((draw - start).toDouble(), kind) }
+                }
                 if (from != null && sampled) client.recordScreenLoad((draw - from).toDouble())
             }
     }
@@ -109,6 +123,8 @@ internal class Measuring(
         state: Bundle?,
     ) {
         safely {
+            if (cold) startTime = processStart
+            if (background) startTime = clock()
             creating = true
             try {
                 name(activity)
@@ -119,7 +135,15 @@ internal class Measuring(
     }
 
     override fun onActivityStarted(activity: Activity) {
-        safely { started++ }
+        safely {
+            if (started++ == 0) {
+                if (startTime == null) cold = false
+                if (background) {
+                    background = false
+                    if (startTime == null) startTime = clock()
+                }
+            }
+        }
     }
 
     override fun onActivityResumed(activity: Activity) {
@@ -127,7 +151,7 @@ internal class Measuring(
             resumed = activity
             name(activity)
             watch(activity)
-            if (pending != null && cancel == null) main.post { safely { if (resumed === activity) watch(activity) } }
+            if (awaitingDraw && cancel == null) main.post { safely { if (resumed === activity) watch(activity) } }
         }
     }
 
@@ -144,7 +168,12 @@ internal class Measuring(
     override fun onActivityStopped(activity: Activity) {
         safely {
             if (started > 0) started--
-            if (started == 0) pending = null
+            if (started == 0) {
+                pending = null
+                cold = false
+                startTime = null
+                background = options.appStart && !activity.isChangingConfigurations
+            }
         }
     }
 

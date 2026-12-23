@@ -44,7 +44,12 @@ class SecondActivity : Activity()
 class MeasuringTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    private val options = DuckpanelOptions("http://127.0.0.1:${server.address.port}", captureErrors = true)
+    private val options =
+        DuckpanelOptions(
+            "http://127.0.0.1:${server.address.port}",
+            captureErrors = true,
+            performance = PerformanceOptions(appStart = false),
+        )
     private lateinit var client: DuckpanelClient
 
     @After fun close() {
@@ -112,9 +117,86 @@ class MeasuringTest {
 
     private fun Activity.draw() = window.decorView.viewTreeObserver.dispatchOnDraw()
 
+    private val startsOnly = options.copy(performance = PerformanceOptions(screenLoad = false))
+
+    private fun starts(): List<Pair<String, String>> {
+        client.flush().join()
+        return events.map {
+            assertEquals("\$app_start", it.field("event"))
+            val props = it.getValue("props").jsonObject
+            props.field("\$start_kind") to props.field("\$duration_ms")
+        }
+    }
+
+    private fun launch(foreground: () -> Boolean) {
+        client = Duckpanel.init(app, "key", startsOnly, { 912L }, 100L, foreground, System::currentTimeMillis)
+        val home = buildActivity(HomeActivity::class.java).create().start().resume()
+        home.get().draw()
+        home.get().draw()
+    }
+
+    @Test fun coldOnlyOnFirstDraw() {
+        launch { true }
+        assertEquals(listOf("cold" to "812"), starts())
+    }
+
+    @Test fun backgroundLaunchSkipsCold() {
+        launch { false }
+        assertTrue(starts().isEmpty())
+    }
+
+    @Test fun failedImportanceCheckSkipsCold() {
+        launch { error("importance") }
+        assertTrue(starts().isEmpty())
+    }
+
+    @Test fun initAfterCreationSkipsCold() {
+        val home = buildActivity(HomeActivity::class.java).create()
+        client = Duckpanel.init(app, "key", startsOnly, { 912L }, 100L, { true }, System::currentTimeMillis)
+        home
+            .start()
+            .resume()
+            .get()
+            .draw()
+        assertTrue(starts().isEmpty())
+    }
+
+    @Test fun warmReturnWithNewActivityIncludesCreation() {
+        var now = 100L
+        client = Duckpanel.init(app, "key", startsOnly, { now }, 100L, { false }, System::currentTimeMillis)
+        val home = buildActivity(HomeActivity::class.java).create().start().resume()
+        home.pause().stop().destroy()
+        now = 5000
+        val second = buildActivity(SecondActivity::class.java).create()
+        now = 5100
+        second.start().resume()
+        now = 5300
+        second.get().draw()
+        assertEquals(listOf("warm" to "300"), starts())
+    }
+
+    @Test fun warmOnlyAfterBackground() {
+        var now = 100L
+        client = Duckpanel.init(app, "key", startsOnly, { now }, 100L, { false }, sessionClock = System::currentTimeMillis)
+        val home = buildActivity(HomeActivity::class.java).create().start().resume()
+        home.get().draw()
+        home.recreate()
+        home.get().draw()
+        home.pause()
+        val second = buildActivity(SecondActivity::class.java).create().start().resume()
+        second.get().draw()
+        second.pause().stop().destroy()
+        home.resume().pause().stop()
+        now = 5000
+        home.restart().start().resume()
+        now = 5300
+        home.get().draw()
+        assertEquals(listOf("warm" to "300"), starts())
+    }
+
     @Test fun nextDrawTimesOnlyLatestForegroundScreen() {
         var now = 1000L
-        client = Duckpanel.init(app, "key", options, { now }, System::currentTimeMillis)
+        client = Duckpanel.init(app, "key", options, { now }, sessionClock = System::currentTimeMillis)
         val home = buildActivity(HomeActivity::class.java).create().start().resume()
         now = 1240
         home.get().draw()
@@ -150,7 +232,7 @@ class MeasuringTest {
         }
 
     @Test fun disabledAddsNoListener() {
-        client = Duckpanel.init(app, "key", options.copy(performance = PerformanceOptions(screenLoad = false)))
+        client = Duckpanel.init(app, "key", options.copy(performance = PerformanceOptions(screenLoad = false, appStart = false)))
         val home =
             buildActivity(HomeActivity::class.java)
                 .create()
@@ -167,7 +249,7 @@ class MeasuringTest {
             Duckpanel.init(app, "key", options, {
                 ++reads
                 0L
-            }, System::currentTimeMillis)
+            }, sessionClock = System::currentTimeMillis)
         val home =
             buildActivity(HomeActivity::class.java)
                 .create()
@@ -193,7 +275,7 @@ class MeasuringTest {
             Duckpanel.init(app, "key", options, {
                 calls++
                 error("clock")
-            }, System::currentTimeMillis)
+            }, sessionClock = System::currentTimeMillis)
         val home = buildActivity(HomeActivity::class.java).create().start().resume()
         home.get().draw()
         home.pause().stop().destroy()
@@ -238,7 +320,7 @@ class MeasuringTest {
             Duckpanel.init(app, "key", options, {
                 check(now > 0)
                 now
-            }, System::currentTimeMillis)
+            }, sessionClock = System::currentTimeMillis)
         val home =
             buildActivity(HomeActivity::class.java)
                 .create()

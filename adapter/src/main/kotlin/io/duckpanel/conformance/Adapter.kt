@@ -47,6 +47,7 @@ fun main() {
                     add("exceptions")
                     add("instances")
                     add("await_flush")
+                    add("app_start")
                     add("screen_load")
                 },
             )
@@ -202,6 +203,10 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
         "flush", "background" -> client.flush().join()
         "close" -> client.close().join()
         else -> error("Unknown command $cmd")
+    }
+    // Wait for the worker to run the recorder's task so its warnings precede the reply.
+    when (cmd) {
+        "perf_start", "perf_screen", "perf_hang", "perf_frames" -> client.hasOptedOut().join()
     }
     return JsonNull
 }

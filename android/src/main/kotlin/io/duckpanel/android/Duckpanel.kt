@@ -1,5 +1,7 @@
 package io.duckpanel.android
 
+import android.app.Activity
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -8,6 +10,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.util.DisplayMetrics
 import android.view.Display
 import androidx.lifecycle.Lifecycle
@@ -36,6 +39,12 @@ object Duckpanel {
         projectKey: String,
         options: DuckpanelOptions,
         clock: () -> Long = android.os.SystemClock::uptimeMillis,
+        processStart: Long = Process.getStartUptimeMillis(),
+        foregroundAtLaunch: () -> Boolean = {
+            val info = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(info)
+            info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        },
         sessionClock: () -> Long,
     ): DuckpanelClient {
         active?.let { return it.init(projectKey, options) }
@@ -66,7 +75,17 @@ object Duckpanel {
             }
         active = sdk
         (context.applicationContext as? Application)?.let { app ->
-            val measuring = Measuring(app, client, options.performance, clock)
+            val coldCandidate =
+                options.performance.appStart &&
+                    context !is Activity &&
+                    runCatching {
+                        !ProcessLifecycleOwner
+                            .get()
+                            .lifecycle.currentState
+                            .isAtLeast(Lifecycle.State.STARTED) &&
+                            foregroundAtLaunch()
+                    }.getOrDefault(false)
+            val measuring = Measuring(app, client, options.performance, clock, processStart, coldCandidate)
             measuring.start()
             client.onClosed { onMain { measuring.stop() } }
         }
