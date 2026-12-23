@@ -22,14 +22,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WireTest {
-    private val fixtures = File("../.cache/sdk-contract-${File("../CONTRACT_VERSION").readText().trim()}/fixtures")
+    private val fixtures =
+        System.getenv("DUCKPANEL_CONTRACT")?.takeIf { it.isNotEmpty() }?.let { File(it, "fixtures") }
+            ?: File("../.cache/sdk-contract-${File("../CONTRACT_VERSION").readText().trim()}/fixtures")
 
     @Test
     fun requestBodies() {
         val files = fixtures.resolve("requests").listFiles()!!.filter { it.extension == "json" }
         assertTrue(files.size >= 6)
         for (file in files) {
-            val request = Json.parseToJsonElement(file.readText()).jsonObject
+            val request = Json.parseToJsonElement(file.readText()).jsonObject.filterKeys { !it.startsWith("_") }
             val sdk = request.getValue("sdk").jsonObject
             val events =
                 request.getValue("events").jsonArray.map {
@@ -45,7 +47,7 @@ class WireTest {
             val id = UUID.fromString(request.getValue("batch_id").jsonPrimitive.content)
             val actual = wireBatch(id, events, sdk["dropped"]?.jsonPrimitive?.int ?: 0)
             val expectedSdk = JsonObject(sdk + mapOf("name" to JsonPrimitive(SDK_NAME), "version" to JsonPrimitive(SDK_VERSION)))
-            assertEquals(JsonObject(request - "_url" + ("sdk" to expectedSdk)), Json.parseToJsonElement(actual.toString()), file.name)
+            assertEquals(JsonObject(request + ("sdk" to expectedSdk)), Json.parseToJsonElement(actual.toString()), file.name)
         }
     }
 
