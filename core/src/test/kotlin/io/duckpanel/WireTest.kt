@@ -64,7 +64,13 @@ class WireTest {
             assertTrue(warnings.all { it.startsWith("duckpanel: ") })
         }
         checkTrack(false, "")
-        checkTrack(false, "\$error")
+        for (name in reservedNames) {
+            val warnings = mutableListOf<String>()
+            assertEquals(false, validTrack(name, JsonObject(emptyMap()), warnings::add))
+            val kind = if (name == "\$error") "report" else "event"
+            assertEquals(listOf("duckpanel: $name is the SDK's own $kind name, ignored"), warnings)
+        }
+        assertTrue(validEvent("\$timing", JsonObject(emptyMap())) { error(it) })
         for (n in 255..256) {
             checkTrack(n == 255, "🦆".repeat(n))
             checkTrack(n == 255, props = buildJsonObject { repeat(n) { put(it.toString(), it) } })
