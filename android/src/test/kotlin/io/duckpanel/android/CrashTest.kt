@@ -112,6 +112,7 @@ class CrashTest {
                     .jsonObject
             assertEquals("\"\$error\"", event["event"].toString())
             val props = event.getValue("props").jsonObject
+            assertEquals("\"exception\"", props["\$mechanism"].toString())
             assertEquals("true", props["\$fatal"].toString())
             assertEquals("false", props["\$handled"].toString())
         } finally {

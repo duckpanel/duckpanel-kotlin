@@ -98,6 +98,7 @@ internal class ErrorReports(
                 put("\$error_message", error.message.orEmpty().capped(8192))
                 put("\$handled", !fatal)
                 put("\$fatal", fatal)
+                put("\$mechanism", "exception")
                 put("\$frames", JsonArray(error.stackTrace.take(100).map(::frame)))
                 put("\$trail", JsonArray(trail.toList()))
                 put("\$environment", options.environment.ifEmpty { "production" }.capped())
