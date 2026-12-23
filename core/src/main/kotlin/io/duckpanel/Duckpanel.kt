@@ -108,6 +108,7 @@ class DuckpanelClient internal constructor(
     private val sessionClock: () -> Long,
     private val monotonicClock: () -> Double,
 ) {
+    private var currentScreen: String? = null
     private val timers = LinkedHashMap<String, Double>()
     private val errors = ErrorReports(options)
     private var workerThread: Thread? = null
@@ -232,7 +233,7 @@ class DuckpanelClient internal constructor(
                     options.warn("duckpanel: missing throwable, ignored")
                     return@change
                 }
-                val report = errors.capture(throwable, context, time, fatal) ?: return@change
+                val report = errors.capture(throwable, context, time, fatal, currentScreen) ?: return@change
                 val automatic = JsonObject(auto + ("\$session_id" to JsonPrimitive(session.at(sessionClock()))))
                 val fitted = fitReport(report, automatic, queue.registered)
                 if (fitted == null) {
@@ -257,6 +258,23 @@ class DuckpanelClient internal constructor(
                 }
             }
         return if (accepted) saved else closed
+    }
+
+    fun screen(name: String): CompletableFuture<Unit> {
+        val time = System.currentTimeMillis()
+        return change {
+            if (optedOut) return@change
+            if (name.isEmpty()) return@change options.warn("duckpanel: empty screen name, ignored")
+            val screen =
+                if (name.codePointCount(0, name.length) > 200) {
+                    options.warn("duckpanel: screen name shortened to 200 characters")
+                    name.substring(0, name.offsetByCodePoints(0, 200))
+                } else {
+                    name
+                }
+            currentScreen = screen
+            errors.screen(screen, time)
+        }
     }
 
     fun time(name: String): CompletableFuture<Unit> {

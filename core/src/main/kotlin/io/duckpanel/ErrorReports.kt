@@ -53,12 +53,28 @@ internal class ErrorReports(
         props: JsonObject,
         time: Long,
     ) {
+        addCrumb("event", event, time, props)
+    }
+
+    fun screen(
+        name: String,
+        time: Long,
+    ) {
+        addCrumb("screen", name, time)
+    }
+
+    private fun addCrumb(
+        kind: String,
+        message: String,
+        time: Long,
+        props: JsonObject? = null,
+    ) {
         val crumb =
             buildJsonObject {
                 put("t", time)
-                put("kind", "event")
-                put("message", event)
-                put("data", props)
+                put("kind", kind)
+                put("message", message)
+                if (props != null) put("data", props)
             }
         if (trail.size == 100) trail.removeFirst()
         trail.addLast(if (crumb.bytes() <= 2048) crumb else JsonObject(crumb - "data"))
@@ -69,6 +85,7 @@ internal class ErrorReports(
         context: JsonObject?,
         time: Long,
         fatal: Boolean = false,
+        screen: String? = null,
     ): JsonObject? {
         val report =
             buildJsonObject {
@@ -85,6 +102,7 @@ internal class ErrorReports(
                 put("\$trail", JsonArray(trail.toList()))
                 put("\$environment", options.environment.ifEmpty { "production" }.capped())
                 options.release?.takeIf { it.isNotEmpty() }?.let { put("\$release", it.capped()) }
+                if (screen != null) put("\$screen_name", screen)
                 if (context != null) put("\$context", context)
             }
         val hook = options.beforeSend

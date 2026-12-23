@@ -27,6 +27,8 @@ class PerformanceTest {
     private var wall = 0L
     private val warnings = mutableListOf<String>()
 
+    private var beforeSend: ((JsonObject) -> JsonObject?)? = null
+
     private fun batch(run: (DuckpanelClient) -> Unit): List<JsonObject> {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val received = mutableListOf<JsonObject>()
@@ -47,6 +49,7 @@ class PerformanceTest {
                     storageDirectory = dir,
                     appVersion = "1",
                     ttl = buildJsonObject { put("days", 7) },
+                    beforeSend = beforeSend,
                     logger = { warnings.add(it) },
                 )
             val platform = mapOf("\$device_model" to "M", "\$screen" to "1x1")
@@ -61,6 +64,76 @@ class PerformanceTest {
             server.stop(0)
         }
         return received
+    }
+
+    @Test fun screenOnErrors() {
+        val reports =
+            batch { client ->
+                client.captureError(Exception("first"))
+                client.screen("Order 8841")
+                client.captureError(Exception("second"))
+            }.map { it.getValue("props").jsonObject }
+        assertTrue("\$screen_name" !in reports.first())
+        val report = reports.last()
+        assertEquals(JsonPrimitive("Order 8841"), report["\$screen_name"])
+        val trail = report.getValue("\$trail").jsonArray
+        val crumb = trail.last().jsonObject
+        assertEquals(JsonPrimitive("screen"), crumb["kind"])
+        assertEquals(JsonPrimitive("Order 8841"), crumb["message"])
+        assertTrue("t" in crumb)
+    }
+
+    @Test fun screenLengthCountsCodePoints() {
+        val ducks = "🦆".repeat(200)
+        val reports =
+            batch { client ->
+                client.screen("x".repeat(300)).join()
+                assertEquals(1, warnings.size)
+                client.captureError(Exception("long"))
+                client.screen(ducks).join()
+                assertEquals(1, warnings.size)
+                client.screen("").join()
+                assertEquals(2, warnings.size)
+                client.captureError(Exception("empty"))
+            }.map { it.getValue("props").jsonObject }
+        assertEquals(JsonPrimitive("x".repeat(200)), reports.first()["\$screen_name"])
+        assertEquals(JsonPrimitive(ducks), reports.last()["\$screen_name"])
+    }
+
+    @Test fun beforeSendCanChangeScreen() {
+        lateinit var active: DuckpanelClient
+        val seen = mutableListOf<String?>()
+        beforeSend = {
+            seen.add(it["\$screen_name"]?.jsonPrimitive?.content)
+            active.screen("B")
+            it
+        }
+        batch { client ->
+            active = client
+            client.screen("A")
+            client.captureError(Exception("first"))
+            client.captureError(Exception("second"))
+        }
+        assertEquals(listOf<String?>("A", "B"), seen)
+    }
+
+    @Test fun screenSurvivesIdentityAndConsentChanges() {
+        val reports =
+            batch { client ->
+                client.screen("A")
+                client.reset()
+                client.captureError(Exception("reset"))
+                client.flush().join()
+                client.optOut()
+                client.screen("ignored")
+                client.optIn()
+                client.captureError(Exception("opted in"))
+            }.map { it.getValue("props").jsonObject }
+        assertEquals(2, reports.size)
+        for (report in reports) {
+            assertEquals(JsonPrimitive("A"), report["\$screen_name"])
+            assertTrue(report.getValue("\$trail").jsonArray.isEmpty())
+        }
     }
 
     @Test fun onlySdkCanSendReservedEvents() {
