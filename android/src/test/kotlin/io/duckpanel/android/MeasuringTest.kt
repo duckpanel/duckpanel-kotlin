@@ -2,7 +2,9 @@ package io.duckpanel.android
 
 import android.app.Activity
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
+import android.view.FrameMetrics
 import android.view.Window
 import com.sun.net.httpserver.HttpServer
 import io.duckpanel.DuckpanelClient
@@ -23,6 +25,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.FrameMetricsBuilder
+import org.robolectric.shadows.ShadowWindow
 import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.SECONDS
@@ -39,6 +43,7 @@ class HomeActivity : Activity() {
 
 class SecondActivity : Activity()
 
+@OptIn(io.duckpanel.DuckpanelInternal::class)
 @RunWith(RobolectricTestRunner::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class MeasuringTest {
@@ -113,6 +118,101 @@ class MeasuringTest {
             }
         }
         server.start()
+    }
+
+    private fun Window.frameListeners() =
+        ShadowWindow::class.java.getDeclaredField("onFrameMetricsAvailableListeners").run {
+            isAccessible = true
+            (get(shadowOf(this@frameListeners)) as Set<*>).size
+        }
+
+    private fun Window.frame(ms: Long) {
+        val metrics = FrameMetricsBuilder().setMetric(FrameMetrics.DRAW_DURATION, ms * 1_000_000).build()
+        assertEquals(ms * 1_000_000, metrics.getMetric(FrameMetrics.TOTAL_DURATION))
+        shadowOf(this).reportOnFrameMetricsAvailable(metrics, 2)
+    }
+
+    private fun Measuring.frameHandler() =
+        Measuring::class.java.getDeclaredField("frameHandler").run {
+            isAccessible = true
+            get(this@frameHandler) as Handler?
+        }
+
+    private fun measuring(): Measuring {
+        val callbacks = android.app.Application::class.java.getDeclaredField("mActivityLifecycleCallbacks")
+        callbacks.isAccessible = true
+        return (callbacks.get(app) as List<*>).filterIsInstance<Measuring>().single()
+    }
+
+    private val framesOnly = PerformanceOptions(appStart = false, screenLoad = false)
+
+    @Test fun framesSummarizeDeliveredDurationsAndSurviveRecorderFailure() {
+        var now = 0.0
+        client =
+            io.duckpanel
+                .Duckpanel(monotonicClock = {
+                    check(now >= 0)
+                    now
+                })
+                .init("key", options.copy(performance = framesOnly, storageDirectory = app.cacheDir))
+        client.sampled().join()
+        val hook = Measuring(app, client, framesOnly, processStart = 0, coldCandidate = false)
+        hook.start()
+        try {
+            val home = buildActivity(HomeActivity::class.java).create().start().resume()
+            val window = home.get().window
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, window.frameListeners())
+            now = -1.0
+            window.frame(9)
+            now = 0.0
+            window.frame(3)
+            window.frame(16)
+            window.frame(701)
+            client.hasOptedOut().join()
+            now = 60_001.0
+            client.checkDue()
+            client.flush().join()
+            assertEquals("\$frame_stats", events.single().field("event"))
+            val props = events.single().getValue("props").jsonObject
+            assertEquals("HomeActivity", props.field("\$scene"))
+            assertEquals("[1,0,0,1,0,0,0,0,0,0,0,0,0,1,0,0]", props.getValue("\$buckets").toString())
+            home.pause().stop()
+            assertEquals(0, window.frameListeners())
+        } finally {
+            hook.stop()
+        }
+    }
+
+    @Test fun closeStopsFrameThreadAndDetachesWindow() {
+        client = Duckpanel.init(app, "key", options.copy(performance = framesOnly))
+        client.sampled().join()
+        val home = buildActivity(HomeActivity::class.java).create().start().resume()
+        shadowOf(Looper.getMainLooper()).idle()
+        val window = home.get().window
+        assertEquals(1, window.frameListeners())
+        val looper = checkNotNull(measuring().frameHandler()).looper
+        assertTrue(looper !== Looper.getMainLooper())
+        assertEquals("duckpanel-frames", looper.thread.name)
+        client.close().join()
+        shadowOf(Looper.getMainLooper()).idle()
+        looper.thread.join(10_000)
+        assertTrue(!looper.thread.isAlive)
+        assertEquals(0, window.frameListeners())
+    }
+
+    @Test fun disabledOrSampledOutFramesInstallNothing() {
+        for (enabled in listOf(false, true)) {
+            val config = options.copy(performance = framesOnly.copy(frames = enabled), performanceSampleRate = if (enabled) 0.0 else 1.0)
+            client = Duckpanel.init(app, "key", config)
+            client.sampled().join()
+            val home = buildActivity(HomeActivity::class.java).create().start().resume()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(0, home.get().window.frameListeners())
+            assertEquals(null, measuring().frameHandler())
+            client.close().join()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     private fun Activity.draw() = window.decorView.viewTreeObserver.dispatchOnDraw()

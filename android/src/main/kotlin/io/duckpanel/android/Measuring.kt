@@ -4,9 +4,12 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.view.FrameMetrics
 import android.view.ViewTreeObserver
+import android.view.Window
 import io.duckpanel.DuckpanelClient
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.PerformanceOptions
@@ -21,6 +24,13 @@ internal class Measuring(
     coldCandidate: Boolean,
 ) : Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
+    private var frameHandler: Handler? = null
+    private val windows = mutableSetOf<Window>()
+    private val frameListener =
+        Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+            safely { client.recordFrame(metrics.getMetric(FrameMetrics.TOTAL_DURATION) / 1e6) }
+        }
+
     private var lastName: String? = null
     private var resumed: Activity? = null
     private var pending: Long? = null
@@ -32,7 +42,7 @@ internal class Measuring(
 
     @Volatile private var started = 0
 
-    @Volatile private var sampled = true
+    @Volatile private var sampled: Boolean? = null
     private var creating = false
 
     private inline fun safely(action: () -> Unit) {
@@ -40,11 +50,18 @@ internal class Measuring(
     }
 
     fun start() {
+        if (options.screenLoad || options.frames) {
+            client.sampled().thenAccept { enabled ->
+                main.post {
+                    sampled = enabled
+                    if (enabled) windows.forEach { safely { addFrames(it) } } else windows.clear()
+                }
+            }
+        }
         if (options.screenLoad) {
-            client.sampled().thenAccept { sampled = it }
             client.onScreen {
                 val onMain = Looper.myLooper() == main.looper
-                if (sampled && (started > 0 || (onMain && creating))) {
+                if (sampled != false && (started > 0 || (onMain && creating))) {
                     val time = clock()
                     if (onMain) begin(time) else main.post { safely { if (started > 0) begin(time) } }
                 }
@@ -56,12 +73,28 @@ internal class Measuring(
     fun stop() {
         app.unregisterActivityLifecycleCallbacks(this)
         client.onScreen(null)
+        windows.toList().forEach { removeFrames(it) }
+        frameHandler?.looper?.quit()
+        frameHandler = null
         started = 0
         resumed = null
         pending = null
         startTime = null
         cancel?.invoke()
         cancel = null
+    }
+
+    private fun addFrames(window: Window) {
+        val handler =
+            frameHandler ?: Handler(HandlerThread("duckpanel-frames").apply { start() }.looper)
+                .also { frameHandler = it }
+        window.addOnFrameMetricsAvailableListener(frameListener, handler)
+    }
+
+    private fun removeFrames(window: Window) {
+        if (windows.remove(window) && frameHandler != null) {
+            safely { window.removeOnFrameMetricsAvailableListener(frameListener) }
+        }
     }
 
     private fun begin(time: Long) {
@@ -83,7 +116,7 @@ internal class Measuring(
                     cold = false
                     safely { client.recordAppStart((draw - start).toDouble(), kind) }
                 }
-                if (from != null && sampled) client.recordScreenLoad((draw - from).toDouble())
+                if (from != null && sampled != false) client.recordScreenLoad((draw - from).toDouble())
             }
     }
 
@@ -152,6 +185,10 @@ internal class Measuring(
             name(activity)
             watch(activity)
             if (awaitingDraw && cancel == null) main.post { safely { if (resumed === activity) watch(activity) } }
+            val window = activity.window
+            if (options.frames && sampled != false && window.peekDecorView() != null && windows.add(window) && sampled == true) {
+                addFrames(window)
+            }
         }
     }
 
@@ -167,6 +204,7 @@ internal class Measuring(
 
     override fun onActivityStopped(activity: Activity) {
         safely {
+            removeFrames(activity.window)
             if (started > 0) started--
             if (started == 0) {
                 pending = null
@@ -177,7 +215,9 @@ internal class Measuring(
         }
     }
 
-    override fun onActivityDestroyed(activity: Activity) = Unit
+    override fun onActivityDestroyed(activity: Activity) {
+        safely { removeFrames(activity.window) }
+    }
 
     override fun onActivitySaveInstanceState(
         activity: Activity,

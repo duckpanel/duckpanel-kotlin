@@ -49,6 +49,7 @@ fun main() {
                     add("await_flush")
                     add("app_start")
                     add("screen_load")
+                    add("frames")
                 },
             )
             put(

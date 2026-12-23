@@ -63,7 +63,7 @@ PASS C-TIME-3
 PASS C-PERF-1
 PASS C-PERF-2
 PASS C-PERF-5
-SKIP C-PERF-3 missing capability frames
+PASS C-PERF-3
 SKIP C-PERF-4 missing capability network
 PASS C-PERF-6
 SKIP C-HANG-1 missing capability hangs
