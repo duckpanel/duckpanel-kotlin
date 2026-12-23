@@ -8,6 +8,7 @@ import io.duckpanel.DuckpanelOptions
 import io.duckpanel.PerformanceOptions
 import io.duckpanel.SDK_NAME
 import io.duckpanel.SDK_VERSION
+import io.duckpanel.endpointName
 import io.duckpanel.resolveEndpoint
 import io.duckpanel.routeName
 import io.duckpanel.ttlDays
@@ -111,6 +112,18 @@ private fun JsonObject.options(): DuckpanelOptions {
             },
         storageDirectory = File(System.getenv("DUCKPANEL_CONFORMANCE_STATE_DIR")),
         hangThresholdMs = get("hang_threshold_ms")?.jsonPrimitive?.double?.toLong() ?: defaults.hangThresholdMs,
+        networkName =
+            if (get("network_name") == JsonPrimitive("test")) {
+                { url, _, name ->
+                    when {
+                        "/drop/" in url -> null
+                        "/rename/" in url -> "renamed"
+                        else -> name
+                    }
+                }
+            } else {
+                null
+            },
         logger = ::warning,
         flushAt = get("flush_at")?.jsonPrimitive?.int ?: defaults.flushAt,
         flushInterval = get("flush_interval_ms")?.jsonPrimitive?.long ?: defaults.flushInterval,
@@ -142,6 +155,7 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
                 }
             return JsonPrimitive(resolveEndpoint(input, ::warning))
         }
+        "endpoint_name" -> return JsonPrimitive(endpointName(command.text("url")))
         "route_name" -> return JsonPrimitive(routeName(command.text("route")))
         "ttl_days" -> return JsonPrimitive(ttlDays(command.getValue("ttl"), command.getValue("time_ms").jsonPrimitive.long))
     }
@@ -151,6 +165,16 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
         "perf_start" -> client.recordAppStart(command.getValue("duration_ms").jsonPrimitive.double, command.text("kind"))
         "perf_screen" -> client.recordScreenLoad(command.getValue("duration_ms").jsonPrimitive.double)
         "perf_hang" -> client.recordHang(command.getValue("duration_ms").jsonPrimitive.double)
+        "perf_calls" ->
+            command.getValue("calls").jsonArray.forEach {
+                val call = it.jsonObject
+                client.recordRequest(
+                    call.text("url"),
+                    call.text("method"),
+                    call.getValue("duration_ms").jsonPrimitive.double,
+                    call["status"]?.takeUnless { value -> value == JsonNull }?.jsonPrimitive?.int,
+                )
+            }
         "perf_frames" -> command.getValue("durations_ms").jsonArray.forEach { client.recordFrame(it.jsonPrimitive.double) }
         "screen" -> client.screen(command.text("name")).join()
         "route" -> client.screen(routeName(command.text("path"))).join()

@@ -41,6 +41,7 @@ class PerformanceTest {
         performance: PerformanceOptions = PerformanceOptions(),
         rate: Double = 1.0,
         threshold: Long = DuckpanelOptions().hangThresholdMs,
+        networkName: ((String, String, String) -> String?)? = null,
         run: (DuckpanelClient) -> Unit,
     ): List<JsonObject> {
         received.clear()
@@ -66,6 +67,7 @@ class PerformanceTest {
                     performance = performance,
                     performanceSampleRate = rate,
                     hangThresholdMs = threshold,
+                    networkName = networkName,
                     logger = { warnings.add(it) },
                 )
             val platform = mapOf("\$device_model" to "M", "\$screen" to "1x1")
@@ -585,6 +587,97 @@ class PerformanceTest {
         assertEquals(JsonPrimitive(1), call["\$failed"])
         assertEquals(listOf(JsonPrimitive(1), JsonPrimitive(1)), call.getValue("\$buckets").jsonArray.take(2))
         for (props in frames + call) assertTrue("\$session_id" !in props && "super" !in props)
+    }
+
+    private fun DuckpanelClient.finishMinute() {
+        now += 60_000
+        checkDue()
+        flush().join()
+    }
+
+    @Test fun requestNamesAndFailures() {
+        batch {
+            it.recordRequest("https://u:p@h/x/8841?token=s#f", "get", 10.5, null)
+            it.recordRequest("https://h/down", "get", 1.0, 503)
+            it.recordRequest("https://h/missing", "get", 1.0, 404)
+            it.finishMinute()
+            assertEquals(3, received.size)
+        }
+        val calls = received.map { it.getValue("props").jsonObject }
+        assertEquals(listOf("h/x/*", "h/down", "h/missing"), calls.map { it.getValue("\$endpoint").jsonPrimitive.content })
+        assertTrue(calls.all { it["\$method"] == JsonPrimitive("GET") })
+        assertEquals(listOf(1, 1, 0).map { JsonPrimitive(it) }, calls.map { it["\$failed"] })
+        assertEquals(JsonPrimitive(1), calls.first().getValue("\$buckets").jsonArray[1])
+    }
+
+    @Test fun ownRequestsAndInvalidUrlsSkipNaming() {
+        val base = "https://host.example"
+        val seen = mutableListOf<String>()
+        val options =
+            DuckpanelOptions(base, storageDirectory = dir, networkName = { url, _, _ ->
+                seen.add(url)
+                null
+            })
+        val client = Duckpanel({ wall }, { now }).init("key", options)
+        try {
+            for (suffix in listOf("", "/v1/batch?key=k", "?x", "#x", ".evil/x")) {
+                client.recordRequest(base + suffix, "get", 1.0, 200)
+            }
+            client.recordRequest("data:x", "get", 1.0, 200)
+            client.finishMinute()
+        } finally {
+            client.close().join()
+        }
+        assertEquals(listOf("$base.evil/x"), seen)
+    }
+
+    @Test fun customRequestNames() {
+        val seen = mutableListOf<List<String>>()
+        batch(networkName = { url, method, name ->
+            seen.add(listOf(url, method, name))
+            if (name == "h/drop") null else "renamed"
+        }) {
+            it.recordRequest("https://h/drop", "get", 1.0, 200)
+            it.recordRequest("https://h/42?q", "get", 1.0, 200)
+            it.finishMinute()
+        }
+        assertEquals(listOf("https://h/42?q", "GET", "h/*"), seen.last())
+        assertEquals(JsonPrimitive("renamed"), received.single().getValue("props").jsonObject["\$endpoint"])
+    }
+
+    @Test fun badNamesWarnOncePerClientAndFallBack() {
+        for (throws in listOf(false, true)) {
+            warnings.clear()
+            batch(networkName = { _, _, _ -> if (throws) error("bad name") else "" }) { client ->
+                repeat(2) { client.recordRequest("https://h/x", "get", 1.0, 200) }
+                client.finishMinute()
+            }
+            assertTrue(warnings.single().startsWith("duckpanel: "))
+            val props = received.single().getValue("props").jsonObject
+            assertEquals(JsonPrimitive("h/x"), props["\$endpoint"])
+            assertEquals(JsonPrimitive(2), props.getValue("\$buckets").jsonArray[0])
+        }
+    }
+
+    @Test fun disabledRequestsSkipNaming() {
+        var calls = 0
+        val callback = { _: String, _: String, name: String ->
+            calls++
+            name
+        }
+
+        fun request(client: DuckpanelClient) {
+            client.recordRequest("https://h/x", "get", 1.0, 200)
+            client.finishMinute()
+            assertTrue(received.isEmpty())
+        }
+        batch(PerformanceOptions(network = false), networkName = callback, run = ::request)
+        batch(rate = 0.0, networkName = callback, run = ::request)
+        batch(networkName = callback) {
+            it.optOut().join()
+            request(it)
+        }
+        assertEquals(0, calls)
     }
 
     @Test fun closeDeliversOpenFrameWindow() {

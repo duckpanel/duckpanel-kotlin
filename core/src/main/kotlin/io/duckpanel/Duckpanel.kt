@@ -45,6 +45,7 @@ data class DuckpanelOptions(
     val performance: PerformanceOptions = PerformanceOptions(),
     val performanceSampleRate: Double = 1.0,
     val hangThresholdMs: Long = 500,
+    val networkName: ((url: String, method: String, name: String) -> String?)? = null,
     val logger: (String) -> Unit = { System.err.println(it) },
 ) {
     internal var requestTimeout = 30000L
@@ -127,6 +128,7 @@ class DuckpanelClient internal constructor(
     private val hangThreshold = options.hangThresholdMs.coerceAtLeast(250)
     private var lastHang = Double.NEGATIVE_INFINITY
     private var currentScreen: String? = null
+    private var warnedNetworkName = false
     private var summaries: Summaries? = null
     private var summaryTimer: ScheduledFuture<*>? = null
     private val timers = LinkedHashMap<String, Double>()
@@ -447,6 +449,40 @@ class DuckpanelClient internal constructor(
         recordSummary(PerformanceKind.NETWORK, ms) { window, duration -> window.call(endpoint, method, duration, failed) }
     }
 
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun recordRequest(
+        url: String,
+        method: String,
+        ms: Double,
+        status: Int?,
+    ) {
+        record(PerformanceKind.NETWORK, ms) { now, duration ->
+            val base = options.endpoint ?: return@record
+            if (url == base || url.startsWith("$base/") || url.startsWith("$base?") || url.startsWith("$base#")) return@record
+            val default = endpointName(url) ?: return@record
+            val verb = method.uppercase()
+            val name = requestName(url, verb, default) ?: return@record
+            summaryWindow(now).call(name, verb, duration, status == null || status >= 500)
+        }
+    }
+
+    private fun requestName(
+        url: String,
+        method: String,
+        default: String,
+    ): String? {
+        val callback = options.networkName ?: return default
+        val name = runCatching { callback(url, method, default) }.getOrDefault("")
+        if (name != "") return name
+        if (!warnedNetworkName) {
+            warnedNetworkName = true
+            options.warn("duckpanel: networkName failed or returned an empty name, using default")
+        }
+        return default
+    }
+
     private fun record(
         kind: PerformanceKind,
         ms: Double,
@@ -466,14 +502,14 @@ class DuckpanelClient internal constructor(
         ms: Double,
         add: (Summaries, Long) -> Unit,
     ) {
-        record(kind, ms) { now, duration ->
-            summaries?.let { if (Math.round(now - it.start) >= SUMMARY_WINDOW_MS) endWindow() }
-            val window =
-                summaries ?: Summaries(now).also {
-                    summaries = it
-                    scheduleSummary(SUMMARY_WINDOW_MS)
-                }
-            add(window, duration)
+        record(kind, ms) { now, duration -> add(summaryWindow(now), duration) }
+    }
+
+    private fun summaryWindow(now: Double): Summaries {
+        summaries?.let { if (Math.round(now - it.start) >= SUMMARY_WINDOW_MS) endWindow() }
+        return summaries ?: Summaries(now).also {
+            summaries = it
+            scheduleSummary(SUMMARY_WINDOW_MS)
         }
     }
 

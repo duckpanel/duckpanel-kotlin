@@ -5,7 +5,25 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+@OptIn(DuckpanelInternal::class)
 class NamingTest {
+    @Test fun endpoints() {
+        assertEquals("api.example.com/users/*/orders", endpointName("https://api.example.com/users/8841/orders"))
+        assertEquals("api.example.com/v1/users", endpointName("https://API.Example.com/v1/users"))
+        assertEquals("api.example.com/a", endpointName("https://api.example.com:443/a"))
+        assertEquals("localhost:8080/items/*", endpointName("http://localhost:8080/items/42?x=1#f"))
+        assertEquals("localhost/items", endpointName("http://localhost:80/items"))
+        assertEquals("api.example.com/x", endpointName("https://u:p@api.example.com/x"))
+        assertEquals("api.example.com/orders/*", endpointName("https://api.example.com/orders/3f2a9c1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f"))
+        assertEquals("api.example.com/commits/*", endpointName("https://api.example.com/commits/9fceb02d0ae598e95dc970b74767f19372d61af8"))
+        assertEquals("api.example.com/files/deadbeefcafe", endpointName("https://api.example.com/files/deadbeefcafe"))
+        assertEquals("api.example.com/tokens/*", endpointName("https://api.example.com/tokens/abcDEF123456ghiJKL"))
+        assertEquals("api.example.com/v2/report-2024", endpointName("https://api.example.com/v2/report-2024"))
+        assertEquals("api.example.com/", endpointName("https://api.example.com"))
+        assertEquals("api.example.com/search", endpointName("https://api.example.com/search?q=1"))
+        for (url in listOf("data:x", "ftp://h/x", "not a url", "http:///x")) assertEquals(null, endpointName(url))
+    }
+
     @Test fun routes() {
         assertEquals("/orders/*", routeName("/orders/8841"))
         assertEquals("/orders/*", routeName("/orders/8841?tab=items"))
