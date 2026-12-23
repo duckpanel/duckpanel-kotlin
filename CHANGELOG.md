@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Android now names screens automatically from Activities and measures `$app_start`, `$screen_load`, `$frame_stats` and `$hang` (duration only). Set `hangThresholdMs` to adjust the threshold.
+- Add `DuckpanelInterceptor` to OkHttp clients for `$network_stats`. Use `networkName` to rename endpoints or exclude calls.
 - Measure custom timings with `time` and `timeEnd`.
 - Set the current screen with `screen`. Error reports now include `$mechanism` and, when available, `$screen_name`.
 - `track` now refuses `$timing`, `$app_start`, `$screen_load`, `$web_vitals`, `$hang`, `$frame_stats` and `$network_stats` alongside `$error`.

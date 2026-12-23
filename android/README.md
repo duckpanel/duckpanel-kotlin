@@ -91,6 +91,91 @@ See [endpoint rules](../README.md#self-hosting).
   On process lifecycle `ON_STOP`, the SDK waits for a local save and starts
   an asynchronous flush. Network delivery runs off the main thread.
 
+## Performance
+
+In `DuckpanelOptions`, use `performance = PerformanceOptions(...)` to
+control the measurements below. All switches default to `true`.
+`performanceSampleRate` (0 to 1, default 1) selects a fraction of installs
+for screen loads, frames and network summaries. App starts and hangs
+are always measured when enabled. `webVitals` has no effect on Android.
+
+| Switch | Event | What Android measures |
+| --- | --- | --- |
+| `appStart` | `$app_start` | Cold starts run from foreground process start to the first Activity's first frame. Warm starts run from return from the background to the first frame. Rotation doesn't count. Starts over 60 seconds are dropped. |
+| `screenLoad` | `$screen_load` | Time from each automatic or manual `screen()` to the next drawn frame in the foreground. A new call replaces a pending measurement. Loads over 60 seconds are dropped. The limit is 60 in any 60 seconds. |
+| `frames` | `$frame_stats` | Frame times from each Activity window's `FrameMetrics`, summarized once a minute per screen. After 10 screens, additional screens share `other`. Frames whose metrics Android drops are excluded. The listener runs only on sampled installs. |
+| `network` | `$network_stats` | OkHttp call times until response headers arrive or the call throws, summarized once a minute by endpoint and method. After 50 pairs, additional pairs share `other`. |
+| `hangs` | `$hang` | A foreground watchdog records the delay when the main thread responds again, at most once every 10 seconds. Set `hangs = false` to disable the watchdog. |
+
+`DuckpanelOptions.hangThresholdMs` defaults to 500 ms, with a minimum of
+250 ms. The duration is a lower bound accurate to about 100 ms. Only
+the number is reported. Hang stacks, ANRs and exit records will come later.
+
+### Screens
+
+On Activity creation or resume, Duckpanel uses the Activity class's simple
+name when it changes. Rotation and returning to the same Activity add no
+breadcrumb. A manual `analytics.screen()` name lasts until the Activity changes.
+
+For Jetpack Navigation or Compose Navigation, register a listener yourself.
+A Compose app with one Activity should add this, or every screen is the
+Activity's name.
+
+```kotlin
+import io.duckpanel.routeName
+
+navController.addOnDestinationChangedListener { _, d, _ ->
+    d.route?.let { analytics.screen(routeName(it)) }
+}
+```
+
+For Fragments, call `analytics.screen(routeName(route))` in `onResume()`
+with the Fragment's route. Duckpanel doesn't hook Fragments automatically.
+
+### OkHttp
+
+Import `io.duckpanel.android.DuckpanelInterceptor` and add this line to
+each OkHttp client builder you want to measure.
+
+```kotlin
+.addInterceptor(DuckpanelInterceptor(analytics))
+```
+
+This covers OkHttp 4 and 5 and anything using that client, including
+Retrofit, Coil, Apollo and Ktor's OkHttp engine. It misses other OkHttp
+clients, `HttpURLConnection` (including Volley's default stack), Cronet,
+Ktor CIO, WebView traffic and native code.
+
+Bodies and headers are never read. The SDK's own calls are never counted.
+The interceptor passes requests and responses through unchanged and
+rethrows the same exception. Calls with no response or a status of 500
+or higher count toward `$failed`.
+
+Only HTTP and HTTPS URLs with a host are named. The default name uses
+the lowercase host, any nonstandard port and the path, replacing ID-like
+segments with `*`. It excludes user info, query, fragment and headers.
+
+Use `networkName` to group calls or skip them. For example, to skip
+health checks and group order requests, pass these options to `init`.
+
+```kotlin
+DuckpanelOptions(
+    networkName = { _, method, name ->
+        when {
+            name.endsWith("/health") -> null
+            method == "GET" && name.endsWith("/orders/*") -> "order details"
+            else -> name
+        }
+    },
+)
+```
+
+The callback receives the URL, method and default name. Return a nonempty
+name to rename the endpoint or `null` to skip the call. An empty string or
+exception triggers one warning and falls back to the default name.
+
+Members marked `@DuckpanelInternal` are not part of the supported API.
+
 ## Errors and consent
 
 Automatic capture defaults to off. With `options = DuckpanelOptions(captureErrors = true)`, the default

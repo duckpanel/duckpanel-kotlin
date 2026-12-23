@@ -110,7 +110,7 @@ Call `client.screen(name)` when the screen changes. Error reports include the cu
 
 ## Performance options
 
-In `DuckpanelOptions`, set `performance` to a `PerformanceOptions` instance. Its switches (`appStart`, `screenLoad`, `webVitals`, `hangs`, `frames`, `network`) default to `true`. The `performanceSampleRate` option ranges from 0 to 1 and defaults to 1. This version measures no performance events automatically. Neither option affects custom timings.
+In `DuckpanelOptions`, set `performance` to a `PerformanceOptions` instance. Its switches (`appStart`, `screenLoad`, `webVitals`, `hangs`, `frames`, `network`) default to `true`. The `performanceSampleRate` option ranges from 0 to 1 and defaults to 1. See [Android performance](android/README.md#performance) for automatic measurements and OkHttp setup. Neither option affects custom timings.
 
 ## Manual error capture
 
