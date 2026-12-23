@@ -1,5 +1,6 @@
 package io.duckpanel.android
 
+import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -25,7 +26,7 @@ object Duckpanel {
         context: Context,
         projectKey: String,
         options: DuckpanelOptions = DuckpanelOptions(),
-    ): DuckpanelClient = init(context, projectKey, options, System::currentTimeMillis)
+    ): DuckpanelClient = init(context, projectKey, options, sessionClock = System::currentTimeMillis)
 
     private var active: io.duckpanel.Duckpanel? = null
 
@@ -34,6 +35,7 @@ object Duckpanel {
         context: Context,
         projectKey: String,
         options: DuckpanelOptions,
+        clock: () -> Long = android.os.SystemClock::uptimeMillis,
         sessionClock: () -> Long,
     ): DuckpanelClient {
         active?.let { return it.init(projectKey, options) }
@@ -63,6 +65,11 @@ object Duckpanel {
                 null
             }
         active = sdk
+        (context.applicationContext as? Application)?.let { app ->
+            val measuring = Measuring(app, client, options.performance, clock)
+            measuring.start()
+            client.onClosed { onMain { measuring.stop() } }
+        }
         client.onClosed {
             synchronized(this) {
                 active = null

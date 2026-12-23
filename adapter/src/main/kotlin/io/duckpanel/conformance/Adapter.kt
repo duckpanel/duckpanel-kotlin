@@ -47,6 +47,7 @@ fun main() {
                     add("exceptions")
                     add("instances")
                     add("await_flush")
+                    add("screen_load")
                 },
             )
             put(

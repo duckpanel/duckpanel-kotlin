@@ -60,7 +60,7 @@ PASS C-PLAT-14
 PASS C-TIME-1
 PASS C-TIME-2
 PASS C-TIME-3
-SKIP C-PERF-1 missing capability app_start
+PASS C-PERF-1
 PASS C-PERF-2
 PASS C-PERF-5
 SKIP C-PERF-3 missing capability frames
