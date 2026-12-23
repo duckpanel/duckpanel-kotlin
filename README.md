@@ -31,7 +31,7 @@ Both modules use `Duckpanel.DEFAULT_ENDPOINT` (`https://ingest.duckpanel.io`) by
 
 ## Modules
 
-Meets Duckpanel contract 1.2. See the [conformance report](docs/conformance/contract-1.2.txt).
+Meets Duckpanel contract 1.3. See the [conformance report](docs/conformance/contract-1.3.txt).
 
 - [Android](android/README.md) supports API 24 and later, app-private storage, background flushing and optional uncaught exception capture.
 - The JVM 17 core supports manual error capture. JVM applications manage lifecycle callbacks. The instructions below cover the standalone core.
@@ -90,6 +90,27 @@ To set a three-month default, pass `DuckpanelOptions(ttl = buildJsonObject { put
 ```kotlin
 client.track("preview_opened", ttl = buildJsonObject { put("days", 7) })
 ```
+
+## Custom timings
+
+Use the same name to start and stop a timer. Pass optional properties when you stop it.
+
+```kotlin
+client.time("import")
+importDocument()
+val props = buildJsonObject { put("format", "csv") }
+client.timeEnd("import", props)
+```
+
+The SDK measures elapsed time in whole milliseconds on a monotonic clock. It drops timings over 24 hours with a warning. Up to 100 timers can run at once. Starting a duplicate restarts it with a warning. Starting a 101st timer or stopping an unknown timer warns and does nothing.
+
+## Screens
+
+Call `client.screen(name)` when the screen changes. Error reports include the current name as `$screen_name`. The SDK sends names as given, so keep IDs out of them. It shortens names longer than 200 characters and ignores empty names.
+
+## Performance options
+
+In `DuckpanelOptions`, set `performance` to a `PerformanceOptions` instance. Its switches (`appStart`, `screenLoad`, `webVitals`, `hangs`, `frames`, `network`) default to `true`. The `performanceSampleRate` option ranges from 0 to 1 and defaults to 1. This version measures no performance events automatically. Neither option affects custom timings.
 
 ## Manual error capture
 

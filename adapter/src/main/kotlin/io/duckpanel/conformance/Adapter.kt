@@ -2,9 +2,11 @@ package io.duckpanel.conformance
 
 import io.duckpanel.Duckpanel
 import io.duckpanel.DuckpanelOptions
+import io.duckpanel.PerformanceOptions
 import io.duckpanel.SDK_NAME
 import io.duckpanel.SDK_VERSION
 import io.duckpanel.resolveEndpoint
+import io.duckpanel.routeName
 import io.duckpanel.ttlDays
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -15,6 +17,8 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -27,7 +31,7 @@ fun main() {
         buildJsonObject {
             put("sdk", SDK_NAME)
             put("version", SDK_VERSION)
-            put("contract", "1.2")
+            put("contract", "1.3")
             put(
                 "capabilities",
                 buildJsonArray {
@@ -52,10 +56,19 @@ fun main() {
             )
         }
     println(buildJsonObject { put("hello", hello) })
-    val sdk = Duckpanel()
+    var now = 0.0
+    val sdk = Duckpanel(monotonicClock = { now })
     for (line in System.`in`.bufferedReader().lineSequence()) {
         val command = Json.parseToJsonElement(line).jsonObject
-        val result = runCatching { sdk.execute(command) }
+        val result =
+            runCatching {
+                if (command.text("cmd") == "clock") {
+                    now += command.getValue("advance_ms").jsonPrimitive.double
+                    JsonNull
+                } else {
+                    sdk.execute(command)
+                }
+            }
         println(
             buildJsonObject {
                 put("id", command.getValue("id"))
@@ -73,7 +86,24 @@ private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
 
 private fun JsonObject.options(): DuckpanelOptions {
     val defaults = DuckpanelOptions(get("endpoint")?.takeUnless { it == JsonNull }?.jsonPrimitive?.content)
+    val performance = get("performance")?.jsonObject
+    val rate = get("performance_sample_rate")
     return defaults.copy(
+        performance =
+            PerformanceOptions(
+                appStart = performance?.get("app_start")?.jsonPrimitive?.boolean ?: true,
+                screenLoad = performance?.get("screen_load")?.jsonPrimitive?.boolean ?: true,
+                webVitals = performance?.get("web_vitals")?.jsonPrimitive?.boolean ?: true,
+                hangs = performance?.get("hangs")?.jsonPrimitive?.boolean ?: true,
+                frames = performance?.get("frames")?.jsonPrimitive?.boolean ?: true,
+                network = performance?.get("network")?.jsonPrimitive?.boolean ?: true,
+            ),
+        performanceSampleRate =
+            when {
+                rate == null -> defaults.performanceSampleRate
+                rate is JsonPrimitive && !rate.isString -> rate.doubleOrNull ?: Double.NaN
+                else -> Double.NaN
+            },
         storageDirectory = File(System.getenv("DUCKPANEL_CONFORMANCE_STATE_DIR")),
         logger = ::warning,
         flushAt = get("flush_at")?.jsonPrimitive?.int ?: defaults.flushAt,
@@ -106,11 +136,16 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
                 }
             return JsonPrimitive(resolveEndpoint(input, ::warning))
         }
+        "route_name" -> return JsonPrimitive(routeName(command.text("route")))
         "ttl_days" -> return JsonPrimitive(ttlDays(command.getValue("ttl"), command.getValue("time_ms").jsonPrimitive.long))
     }
     val client = currentClient(::warning) ?: return JsonNull
     val props = command["props"]?.jsonObject ?: JsonObject(emptyMap())
     when (cmd) {
+        "screen" -> client.screen(command.text("name")).join()
+        "route" -> client.screen(routeName(command.text("path"))).join()
+        "time" -> client.time(command.text("name")).join()
+        "time_end" -> client.timeEnd(command.text("name"), props).join()
         "track" -> client.track(command.text("event"), props, options["ttl"]).join()
         "identify" -> client.identify(command.text("user_id")).join()
         "set" -> client.setUserProperties(props).join()
@@ -121,7 +156,14 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
         "opt_out" -> client.optOut().join()
         "opt_in" -> client.optIn().join()
         "has_opted_out" -> return JsonPrimitive(client.hasOptedOut().join())
-        "capture_error" -> client.captureError(Exception(command.text("message")), command["context"]?.jsonObject)
+        "capture_error" -> {
+            val error = Exception(command.text("message"))
+            if (command["unhandled"]?.jsonPrimitive?.boolean == true) {
+                client.captureFatal(error)
+            } else {
+                client.captureError(error, command["context"]?.jsonObject)
+            }
+        }
         "flush", "background" -> client.flush().join()
         "close" -> client.close().join()
         else -> error("Unknown command $cmd")
