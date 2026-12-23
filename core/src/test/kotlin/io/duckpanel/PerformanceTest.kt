@@ -99,6 +99,21 @@ class PerformanceTest {
         return props
     }
 
+    @Test fun consentRunsOnWorkerAndSurvivesListenerFailure() {
+        val calls = mutableListOf<Pair<Boolean, String>>()
+        batch { client ->
+            client.onConsent {
+                calls.add(it to Thread.currentThread().name)
+                error("listener failure")
+            }
+            client.optOut().join()
+            client.optIn().join()
+            client.onConsent(null)
+            client.optOut().join()
+        }
+        assertEquals(listOf(false, true, false).map { it to "duckpanel" }, calls)
+    }
+
     @Test fun startsAndHangsIgnoreSampling() {
         val events =
             batch(rate = 0.0) {

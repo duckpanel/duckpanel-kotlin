@@ -154,6 +154,22 @@ class DuckpanelClient internal constructor(
     private lateinit var queue: DeliveryQueue
     private var session = Session()
     private val auto = automaticProperties(options.appVersion, platformProperties)
+    private var consentListener: ((Boolean) -> Unit)? = null
+
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun onConsent(listener: ((optedOut: Boolean) -> Unit)?) {
+        submit {
+            consentListener = listener
+            notifyConsent()
+        }
+    }
+
+    private fun notifyConsent() {
+        consentListener?.let { listener -> runCatching { listener(optedOut) }.getOrElse { Unit } }
+    }
+
     private val optedOut get() = queue.choice ?: options.optOutByDefault
     private var defaultTtl: Ttl? = null
     private var sending = false
@@ -681,6 +697,7 @@ class DuckpanelClient internal constructor(
             wake?.cancel(false)
             queue.discard()
             save()
+            notifyConsent()
         }
 
     fun optIn() =
@@ -688,6 +705,7 @@ class DuckpanelClient internal constructor(
             errors.clear()
             queue.choice = false
             save()
+            notifyConsent()
         }
 
     fun hasOptedOut(): CompletableFuture<Boolean> {
@@ -730,6 +748,7 @@ class DuckpanelClient internal constructor(
             stopped = true
             screenListener = null
             worker.execute {
+                consentListener = null
                 endWindow()
                 closingAt = System.currentTimeMillis()
                 drain()

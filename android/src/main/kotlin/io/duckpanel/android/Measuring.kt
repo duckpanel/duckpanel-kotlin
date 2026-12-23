@@ -22,8 +22,17 @@ internal class Measuring(
     private val clock: () -> Long = SystemClock::uptimeMillis,
     private val processStart: Long,
     coldCandidate: Boolean,
+    post: (Runnable) -> Unit = Handler(Looper.getMainLooper())::post,
 ) : Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
+    val watchdog = if (options.hangs) HangWatchdog({ client.recordHang(it.toDouble()) }, clock, post) else null
+    private var optedOut = true
+
+    @Synchronized private fun updateWatchdog(choice: Boolean? = null) {
+        if (choice != null) optedOut = choice
+        if (started > 0 && !optedOut) watchdog?.start() else watchdog?.stop()
+    }
+
     private var frameHandler: Handler? = null
     private val windows = mutableSetOf<Window>()
     private val frameListener =
@@ -50,6 +59,7 @@ internal class Measuring(
     }
 
     fun start() {
+        if (options.hangs) client.onConsent { safely { updateWatchdog(it) } }
         if (options.screenLoad || options.frames) {
             client.sampled().thenAccept { enabled ->
                 main.post {
@@ -77,6 +87,8 @@ internal class Measuring(
         frameHandler?.looper?.quit()
         frameHandler = null
         started = 0
+        if (options.hangs) client.onConsent(null)
+        updateWatchdog()
         resumed = null
         pending = null
         startTime = null
@@ -170,6 +182,7 @@ internal class Measuring(
     override fun onActivityStarted(activity: Activity) {
         safely {
             if (started++ == 0) {
+                updateWatchdog()
                 if (startTime == null) cold = false
                 if (background) {
                     background = false
@@ -207,6 +220,7 @@ internal class Measuring(
             removeFrames(activity.window)
             if (started > 0) started--
             if (started == 0) {
+                updateWatchdog()
                 pending = null
                 cold = false
                 startTime = null

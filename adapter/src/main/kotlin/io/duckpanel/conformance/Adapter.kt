@@ -50,6 +50,7 @@ fun main() {
                     add("app_start")
                     add("screen_load")
                     add("frames")
+                    add("hangs")
                 },
             )
             put(

@@ -64,6 +64,76 @@ class MeasuringTest {
 
     private fun JsonObject.field(key: String) = getValue(key).jsonPrimitive.content
 
+    private fun Thread.assertStopped() {
+        join(5000)
+        assertTrue(!isAlive)
+    }
+
+    @Test fun watchdogFollowsActivityAndConsent() {
+        var now = 0L
+        var posts = 0
+        val posted = CountDownLatch(1)
+        val main = Handler(Looper.getMainLooper())
+        client = io.duckpanel.Duckpanel().init("key", options.copy(storageDirectory = app.cacheDir))
+        val hook =
+            Measuring(app, client, options.performance, { now }, 0, false) {
+                posts++
+                main.post(it)
+                posted.countDown()
+            }
+        hook.start()
+        try {
+            client.hasOptedOut().join()
+            val dog = checkNotNull(hook.watchdog)
+            val home = buildActivity(HomeActivity::class.java).create()
+            assertEquals(null, dog.thread)
+            home.start()
+            val first = checkNotNull(dog.thread)
+            assertTrue(posted.await(5, SECONDS))
+            now = 800
+            shadowOf(main.looper).idle()
+            client.flush().join()
+            val props = events.single { it.field("event") == "\$hang" }.getValue("props").jsonObject
+            assertEquals("800", props.field("\$duration_ms"))
+            assertEquals("HomeActivity", props.field("\$screen_name"))
+            home.resume().pause().stop()
+            first.assertStopped()
+            shadowOf(main.looper).idle()
+            val count = posts
+            dog.check()
+            assertEquals(count, posts)
+            home.restart().start()
+            val second = checkNotNull(dog.thread)
+            client.optOut().join()
+            second.assertStopped()
+            client.optIn().join()
+            assertTrue(checkNotNull(dog.thread).isAlive)
+        } finally {
+            val last = hook.watchdog?.thread
+            hook.stop()
+            last?.assertStopped()
+        }
+    }
+
+    @Test fun savedOptOutAndDisabledHangsPreventStartupAndCloseStopsWorker() {
+        client = Duckpanel.init(app, "key", options.copy(performance = PerformanceOptions(hangs = false)))
+        buildActivity(HomeActivity::class.java).create().start()
+        assertEquals(null, measuring().watchdog)
+        client.optOut().join()
+        client.close().join()
+        shadowOf(Looper.getMainLooper()).idle()
+        client = Duckpanel.init(app, "key", options)
+        buildActivity(HomeActivity::class.java).create().start()
+        assertTrue(client.hasOptedOut().join())
+        val dog = checkNotNull(measuring().watchdog)
+        assertEquals(null, dog.thread)
+        client.optIn().join()
+        val worker = checkNotNull(dog.thread)
+        client.close().join()
+        shadowOf(Looper.getMainLooper()).idle()
+        worker.assertStopped()
+    }
+
     @Test fun activityNamesAndManualOverride() {
         lateinit var report: JsonObject
         client =
