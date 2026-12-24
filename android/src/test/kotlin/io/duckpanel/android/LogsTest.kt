@@ -11,6 +11,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = ScreenshotsTest.App::class)
@@ -35,6 +37,17 @@ class LogsTest {
         override fun exitValue() = status
 
         override fun destroy() = destroyed.countDown()
+    }
+
+    @Test fun preservesInterruptWhileWaitingForLog() {
+        val result =
+            FutureTask {
+                Thread.currentThread().interrupt()
+                assertNull(readLog { Child(hangs = true) })
+                Thread.currentThread().isInterrupted
+            }
+        Thread(result).start()
+        assertTrue(result.get(2, TimeUnit.SECONDS))
     }
 
     @Test fun ownProcessOnDaemon() {

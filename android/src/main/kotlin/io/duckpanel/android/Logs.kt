@@ -24,9 +24,10 @@ internal fun readLog(runLogcat: (List<String>) -> Process): List<String>? {
             start()
         }
         task.get(1000, TimeUnit.MILLISECONDS)
-    } catch (_: Throwable) {
+    } catch (failure: Throwable) {
         task.cancel(true)
         runCatching { process.get()?.destroy() }.getOrDefault(Unit)
+        if (failure is InterruptedException) Thread.currentThread().interrupt()
         null
     }
 }
