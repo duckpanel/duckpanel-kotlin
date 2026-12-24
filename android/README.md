@@ -233,11 +233,17 @@ breadcrumbs share about 12 KiB. Missing or invalid context gives an empty
 current ID.
 
 Duckpanel installs a 64 KiB alternate signal stack (`sigaltstack`) only on
-the thread that initializes the SDK. A stack overflow on another thread
-without an alternate stack can leave only Android's record. The same
-applies to crashes before initialization or when the library can't load.
-On API 30 and later, Duckpanel can report a matching `CRASH_NATIVE`
-[exit record](#anrs-and-exit-records). Earlier versions miss these deaths.
+the thread that initializes the SDK. On API 30 and later, Duckpanel can
+still report a stack overflow on a thread without an alternate stack or
+a native crash in a run where the library couldn't load. In both cases,
+it uses Android's matching `CRASH_NATIVE` [exit record](#anrs-and-exit-records).
+Duckpanel never reports a crash before `Duckpanel.init`, so call it first
+in `Application.onCreate`.
+
+While a debugger is attached, Duckpanel captures nothing because the
+debugger gets the signal first and Duckpanel skips hang errors and exit
+records for the debugged run. Native crash reports include no screenshot
+or log attachment.
 
 If another SDK installs a handler later, it receives Duckpanel's handler
 as the previous one. Duckpanel runs only if that SDK calls through.
@@ -272,7 +278,8 @@ ANRs, out-of-memory kills (OOM) and exit records are **untested on device**.
 The emulator can't confirm OOM reporting. On Android 11 (API 30) and
 later, with error capture on, Duckpanel checks `ApplicationExitInfo`
 only for the previous run's process ID and process name, at or after
-that run's start.
+that run's start. Only `Duckpanel.init` writes the run file used for this
+match.
 
 - An application not responding (ANR) report includes the main thread's
   stack from the system trace at any process importance.
