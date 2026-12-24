@@ -224,7 +224,7 @@ library names without paths.
 | ABI | Stack captured |
 | --- | --- |
 | `arm64-v8a` | Full frame-pointer stack |
-| `armeabi-v7a` | Full frame-pointer stack in ARM mode. In Thumb code, only the crashing program counter and link register. |
+| `armeabi-v7a` | Full frame-pointer stack in ARM mode. Thumb code (the NDK default) uses r7 instead of r11. Only the crashing program counter and link register are reliable. Extra frames may be wrong. |
 | `x86`, `x86_64` | Only the crashing program counter |
 
 The crashed run's screen, session, app version, release and newest whole

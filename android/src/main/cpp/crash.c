@@ -90,12 +90,8 @@ static char *frames(char *p, mcontext_t *m) {
     unsigned count = 1;
     while (count < 100 && fp >= sp && fp - sp < (1u << 20) && fp % sizeof(uintptr_t) == 0) {
         uintptr_t pair[2];
-        uintptr_t start = fp;
-#ifdef __arm__
-        // ARM mode r11 points to the saved lr.
-        start -= sizeof(uintptr_t);
-#endif
-        if (write(channel[1], (void *)start, sizeof(pair)) != sizeof(pair) ||
+        // NDK Clang saves {previous fp, lr} at x29 on arm64 and r11 in ARM mode.
+        if (write(channel[1], (void *)fp, sizeof(pair)) != sizeof(pair) ||
             read(channel[0], pair, sizeof(pair)) != sizeof(pair)) break;
         if (lr && lr != pair[1]) {
             p = address(p, "frame 0x", lr);

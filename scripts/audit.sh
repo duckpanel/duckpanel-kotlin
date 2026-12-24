@@ -21,6 +21,7 @@ aar=$1
 set -- "$ANDROID_HOME"/ndk/27.1.12297006/toolchains/llvm/prebuilt/*/bin/llvm-readelf
 reader=$1
 test -x "$reader"
+sh scripts/frame-layout.sh "${reader%/*}"
 abis="arm64-v8a armeabi-v7a x86 x86_64"
 entries=$(unzip -Z1 "$aar" | grep '^jni/[^/]*/libduckpanel\.so$' | LC_ALL=C sort)
 test "$entries" = "$(printf 'jni/%s/libduckpanel.so\n' $abis)"
