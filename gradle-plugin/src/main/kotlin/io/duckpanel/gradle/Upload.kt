@@ -19,6 +19,7 @@ import javax.net.ssl.SSLSocketFactory
 
 internal fun upload(
     dir: File,
+    mapping: File?,
     url: String,
     key: String?,
     log: (String) -> Unit,
@@ -26,16 +27,21 @@ internal fun upload(
     sleep: (Long) -> Unit,
 ) {
     if (key.isNullOrBlank()) return log("duckpanel: no DUCKPANEL_UPLOAD_TOKEN, symbol files not uploaded")
-    var found = false
-    for (file in dir.walkTopDown().filter { it.isFile }) {
-        found = true
+    val files =
+        sequence {
+            val libraries = dir.walkTopDown().filter { it.isFile }.iterator()
+            if (!libraries.hasNext()) log("duckpanel: no native libraries")
+            yieldAll(libraries)
+            if (mapping != null && mapping.isFile) yield(mapping)
+        }
+    for (file in files) {
         val prefix = "duckpanel: ${file.name.replace(key,"[redacted]")}"
         if (file.length() > 2147483648L) {
             warn("$prefix over 2 GiB")
             continue
         }
         try {
-            val reason = file.skipReason()
+            val reason = if (file === mapping) file.mappingSkipReason() else file.skipReason()
             if (reason != null) {
                 log("$prefix skipped ($reason)")
                 continue
@@ -72,8 +78,13 @@ internal fun upload(
             warn("$prefix could not read or upload symbol file")
         }
     }
-    if (!found) log("duckpanel: no native libraries")
 }
+
+private fun File.mappingSkipReason(): String? =
+    useLines { lines ->
+        val id = Regex("# pg_map_id: [0-9a-f]{64}")
+        if (lines.take(64).takeWhile { it.startsWith('#') }.any(id::matches)) null else "no pg_map_id"
+    }
 
 private data class Reply(
     val code: Int,

@@ -49,6 +49,10 @@ class UploadTest {
                 put(".symtab".toByteArray())
             }.array()
     private val hash = MessageDigest.getInstance("SHA-256").digest(elf).toHexString()
+    private val id = "ab12".repeat(16)
+    private val mappingText = "# compiler: R8\n# compiler_version: 9.5.29\n# pg_map_id: $id\nfixture.shop.Basket -> a.a:\n"
+    private val mappingHash = MessageDigest.getInstance("SHA-256").digest(mappingText.toByteArray()).toHexString()
+    private val mappingPut = "PUT /v1/symbols?name=mapping.txt&fingerprint=$mappingHash"
     private val userAgents = mutableListOf<String?>()
     private val calls = mutableListOf<String>()
     private var state: String? = null
@@ -98,7 +102,7 @@ class UploadTest {
     private val warnings = mutableListOf<String>()
 
     private fun runUpload(key: String? = token) {
-        upload(dir, url, key, messages::add, warnings::add) {
+        upload(dir, null, url, key, messages::add, warnings::add) {
             assertEquals(1000L, it)
             count = 0
         }
@@ -106,6 +110,41 @@ class UploadTest {
     }
 
     @AfterTest fun close() = server.stop(0)
+
+    private fun mapping() = dir.resolve("mapping.txt").apply { writeText(mappingText) }
+
+    @Test fun uploadsMapping() {
+        val libs = dir.resolve("libs").apply { mkdir() }
+        val file = mapping()
+        val check = "GET /v1/symbols/check?fingerprint=$mappingHash"
+        upload(libs, file, url, token, messages::add, warnings::add) {}
+        assertEquals(listOf(check, mappingPut), calls)
+        assertContentEquals(file.readBytes(), bodies[mappingPut])
+        assertEquals(listOf("duckpanel: no native libraries", "duckpanel: mapping.txt uploaded"), messages)
+        state = "queued"
+        upload(libs, file, url, token, messages::add, warnings::add) {}
+        assertEquals(listOf(check, mappingPut, check), calls)
+        assertEquals("duckpanel: mapping.txt already there (queued)", messages.last())
+    }
+
+    @Test fun skipsInvalidMapping() {
+        val file = mapping()
+        val header = "# pg_map_id: $id"
+        for (text in listOf("# compiler: R8", header.dropLast(1), "fixture.shop.Basket -> a.a:\n$header", "#\n".repeat(64) + header)) {
+            file.writeText(text)
+            upload(dir.resolve("libs"), file, url, token, messages::add, warnings::add) {}
+            assertEquals("duckpanel: mapping.txt skipped (no pg_map_id)", messages.last())
+        }
+        assertEquals(0, calls.size)
+    }
+
+    @Test fun stopsBeforeMapping() {
+        val libs = dir.resolve("libs").apply { mkdir() }
+        libs.resolve("lib.so").writeBytes(elf)
+        upload(libs, mapping(), url, "wrong", messages::add, warnings::add) {}
+        assertEquals(listOf("GET /v1/symbols/check?fingerprint=$hash"), calls)
+        assertContains(warnings.single(), "HTTP 401")
+    }
 
     private fun childUpload(
         endpoint: String,
@@ -128,6 +167,7 @@ class UploadTest {
                 *options,
                 "io.duckpanel.gradle.UploadTestKt",
                 libs.path,
+                mapping().path,
                 endpoint,
                 token,
             ).redirectErrorStream(true).start()
@@ -140,8 +180,9 @@ class UploadTest {
     @Test fun headerTrace() {
         val output = childUpload(url, "-DrepeatAfterGc=true")
         assertContains(output, "lib.so uploaded")
-        assertEquals(2, calls.count { it.startsWith("PUT ") })
-        assertContentEquals(elf, bodies.values.single())
+        assertEquals(4, calls.count { it.startsWith("PUT ") })
+        assertContentEquals(mappingText.toByteArray(), bodies[mappingPut])
+        assertContentEquals(elf, bodies["PUT /v1/symbols?name=lib.so&fingerprint=$hash"])
     }
 
     @Test fun httpProxy() {
@@ -154,7 +195,8 @@ class UploadTest {
                 "-Dhttp.proxyPort=${server.address.port}",
                 "-Dhttp.nonProxyHosts=",
             )
-        assertEquals(listOf("GET $endpoint/v1/symbols/check?fingerprint=$hash"), calls)
+        val check = "GET $endpoint/v1/symbols/check?fingerprint="
+        assertEquals(listOf(check + hash, check + mappingHash), calls)
         assertContains(output, "already there (queued)")
     }
 
@@ -204,7 +246,7 @@ class UploadTest {
 
         try {
             assertContains(send("localhost"), "lib.so uploaded")
-            assertContentEquals(elf, bodies.values.single())
+            assertContentEquals(elf, bodies["PUT /v1/symbols?name=lib.so&fingerprint=$hash"])
             calls.clear()
             assertContains(send("127.0.0.1"), "could not read or upload symbol file")
             assertEquals(0, calls.size)
@@ -247,8 +289,8 @@ class UploadTest {
         }
     }
 
-    private fun assertBothUploads() {
-        assertEquals(2, calls.count { it.startsWith("PUT ") })
+    private fun assertBothUploads(total: Int = 2) {
+        assertEquals(total, calls.count { it.startsWith("PUT ") })
         for (bytes in fixtures.values) {
             val fingerprint = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
             assertContentEquals(bytes, bodies["PUT /v1/symbols?name=libfixture.so&fingerprint=$fingerprint"])
@@ -333,11 +375,24 @@ class UploadTest {
             buildscript { dependencies { classpath files($paths) } }
             plugins { id 'com.android.application' }
             apply plugin: 'io.duckpanel.android'
-            android { namespace='io.duckpanel.fixture'; compileSdk=37 }
+            android {
+                namespace='fixture.shop'
+                compileSdk=37
+                buildTypes { release { minifyEnabled true } }
+            }
             """.trimIndent(),
         )
         writeFixtures(dir.resolve("src/main/jniLibs"))
-        dir.resolve("src/main/AndroidManifest.xml").writeText("<manifest><application/></manifest>")
+        val source = dir.resolve("src/main/java/fixture/shop/Basket.java")
+        source.parentFile.mkdirs()
+        source.writeText("package fixture.shop; public class Basket extends android.app.Activity {}")
+        dir.resolve("src/main/AndroidManifest.xml").writeText(
+            """
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <application><activity android:name=".Basket"/></application>
+            </manifest>
+            """.trimIndent(),
+        )
 
         fun assemble(
             variant: String,
@@ -353,7 +408,11 @@ class UploadTest {
             .build()
             .also { assertFalse(token in it.output) }
         assertContains(assemble("Release", "--info").output, "Configuration cache entry stored")
-        assertBothUploads()
+        assertBothUploads(3)
+        val mapping = dir.resolve("build/outputs/mapping/release/mapping.txt").readBytes()
+        assertContains(mapping.decodeToString(), "# pg_map_id: ")
+        val fingerprint = MessageDigest.getInstance("SHA-256").digest(mapping).toHexString()
+        assertContentEquals(mapping, bodies["PUT /v1/symbols?name=mapping.txt&fingerprint=$fingerprint"])
         worker = false
         state = null
         val output = assemble("Release", "--debug").output
@@ -367,7 +426,7 @@ class UploadTest {
 }
 
 fun main(args: Array<String>) {
-    fun send() = upload(File(args[0]), args[1], args[2], ::println, ::println) {}
+    fun send() = upload(File(args[0]), File(args[1]), args[2], args[3], ::println, ::println) {}
 
     send()
     if (!java.lang.Boolean.getBoolean("repeatAfterGc")) return

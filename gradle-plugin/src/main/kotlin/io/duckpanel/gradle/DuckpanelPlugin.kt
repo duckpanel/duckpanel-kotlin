@@ -6,6 +6,7 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.TaskAction
@@ -40,10 +41,15 @@ private fun configureAndroid(project: Project) {
         }
         val suffix = variant.name.replaceFirstChar { it.uppercaseChar() }
         val libs = variant.artifacts.get(SingleArtifact.MERGED_NATIVE_LIBS)
+        val mapping = if (variant.isMinifyEnabled) variant.artifacts.get(SingleArtifact.OBFUSCATION_MAPPING_FILE) else null
         val task =
             project.tasks.register("duckpanelUploadSymbols$suffix", UploadSymbols::class.java) {
                 it.libraries.set(libs)
                 it.dependsOn(libs)
+                if (mapping != null) {
+                    it.mapping.set(mapping)
+                    it.dependsOn(mapping)
+                }
                 it.endpoint.set(settings.url)
             }
         project.tasks.configureEach {
@@ -56,12 +62,15 @@ abstract class UploadSymbols : DefaultTask() {
     // Avoid Gradle snapshotting the files before we check for a token.
     @get:Internal abstract val libraries: DirectoryProperty
 
+    @get:Internal abstract val mapping: RegularFileProperty
+
     @get:Internal abstract val endpoint: Property<String>
 
     @TaskAction fun send() {
         try {
             upload(
                 libraries.get().asFile,
+                mapping.orNull?.asFile,
                 endpoint.orNull ?: System.getenv("DUCKPANEL_URL") ?: "https://ingest.duckpanel.io",
                 System.getenv("DUCKPANEL_UPLOAD_TOKEN"),
                 logger::lifecycle,
