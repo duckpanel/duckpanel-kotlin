@@ -391,12 +391,18 @@ class DeliveryTest {
     @Test fun crashSavedBeforeSourceAndRecursiveCrashSkipsCapture() {
         val client = camera()
         var saved = false
-        shot = Screenshot("image/png") {
-            saved = dir.resolve("state.json").toFile().readText().contains("first crash")
-            now += 2000
-            if (masks.size == 1) client.captureCrash(Exception("second crash"))
-            ByteArray(42)
-        }
+        shot =
+            Screenshot("image/png") {
+                saved =
+                    dir
+                        .resolve("state.json")
+                        .toFile()
+                        .readText()
+                        .contains("first crash")
+                now += 2000
+                if (masks.size == 1) client.captureCrash(Exception("second crash"))
+                ByteArray(42)
+            }
         client.captureCrash(Exception("first crash"))
         assertTrue(saved)
         assertEquals(1, masks.size)
