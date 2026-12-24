@@ -221,22 +221,48 @@ saves the report before deleting the record and sends `native` frames
 and `$modules` with available ELF build IDs. Frames and modules use
 library names without paths.
 
-| ABI | Stack captured |
+On Android 12 (API 31) and later, Duckpanel reads Android's own crash
+record (the tombstone in `ApplicationExitInfo`) on the next launch.
+Its stack can reach through the Android runtime and system libraries
+and includes the function names the device knows. Duckpanel uses that
+stack only if the process, thread and signal match its handler's record.
+On older versions, or if the tombstone is missing, unreadable or doesn't
+match, Duckpanel uses the handler's stack. One crash gives one report.
+With error capture off, Duckpanel reads neither crash record.
+
+Only the app's own native libraries are marked in-app. Duckpanel sends
+Java and Kotlin frames in a native stack with their available names but
+leaves them out of grouping so the same crash can group into one issue
+across Android versions.
+
+For `SIGABRT`, Duckpanel uses the abort message from the tombstone as
+`$error_message` when present. The process can set it through libc++ or
+a failed check. Like any error message, it's sent as is. You can edit
+it in `beforeSend`.
+
+| ABI | Stack captured by Duckpanel's handler |
 | --- | --- |
 | `arm64-v8a` | Full frame-pointer stack |
 | `armeabi-v7a` | Full frame-pointer stack in ARM mode. Thumb code (the NDK default) uses r7 instead of r11. Only the crashing program counter and link register are reliable. Extra frames may be wrong. |
 | `x86`, `x86_64` | Only the crashing program counter |
 
-The crashed run's screen, session, app version, release and newest whole
-breadcrumbs share about 12 KiB. Missing or invalid context gives an empty
+Even when Android supplies the stack, the crashed run's screen, session,
+app version, release and newest whole breadcrumbs come from Duckpanel's
+record. They share about 12 KiB. Missing or invalid context gives an empty
 `$trail`. If `distinct_id` changes before relaunch, the report uses the
 current ID.
 
 Duckpanel installs a 64 KiB alternate signal stack (`sigaltstack`) only on
-the thread that initializes the SDK. On API 30 and later, Duckpanel can
-still report a stack overflow on a thread without an alternate stack or
-a native crash in a run where the library couldn't load. In both cases,
-it uses Android's matching `CRASH_NATIVE` [exit record](#anrs-and-exit-records).
+the thread that initializes the SDK. A stack overflow on another
+thread without an alternate stack can leave no handler record. The same
+applies if the library is excluded or fails to load.
+
+Without a handler record, Android 12 and later can still supply a usable
+tombstone. Duckpanel then sends frames with `$mechanism` set to `signal`
+and uses the new run's context. Otherwise, as on Android 11, a matching
+`CRASH_NATIVE` [exit record](#anrs-and-exit-records) gives an `exit`
+report without frames. Below Android 11, the crash goes unreported.
+
 Duckpanel never reports a crash before `Duckpanel.init`, so call it first
 in `Application.onCreate`.
 
@@ -286,7 +312,9 @@ match.
 - A low-memory kill counts as OOM only if the process was visible or more
   important at death. Background low-memory kills are normal on Android.
 - `CRASH` and `CRASH_NATIVE` produce exit reports only when Duckpanel
-  didn't mark a crash of its own.
+  didn't mark a crash of its own. On Android 12 and later, a usable
+  `CRASH_NATIVE` tombstone gives a [native crash](#native-crashes)
+  report with frames instead.
 - `EXCESSIVE_RESOURCE_USAGE` and `INITIALIZATION_FAILURE` also produce
   exit reports. For all four exit reasons, `$mechanism` is `exit` and
   `$error_type` is the Android reason name.
@@ -294,7 +322,7 @@ match.
   self exits, user requests or stops, permission changes, dependency
   deaths, package updates, freezer kills and unknown reasons.
 
-`$error_message` uses the record's description or, if absent, the reason
+For exit reports, `$error_message` uses the record's description or, if absent, the reason
 name. Each death produces at most one report. A captured crash takes
 precedence over an exit record, which takes precedence over a saved hang.
 Below Android 11, only the watchdog can report a freeze. There are no
@@ -410,7 +438,9 @@ packaging { jniLibs { excludes += "**/libduckpanel.so" } }
 ```
 
 With error capture enabled, Duckpanel then warns once with
-`duckpanel: native crash capture unavailable`. Java crashes, hangs,
+`duckpanel: native crash capture unavailable`. On Android 12 and later,
+you still get native crash stacks from Android's record when available.
+Below Android 12, you lose native crash capture. Java crashes, hangs,
 ANRs and exit records still work.
 
 ## Development
