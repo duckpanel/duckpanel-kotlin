@@ -299,7 +299,7 @@ class MeasuringTest {
     }
 
     private fun launch(foreground: () -> Boolean) {
-        client = Duckpanel.init(app, "key", startsOnly, { 912L }, 100L, foreground, System::currentTimeMillis)
+        client = Duckpanel.init(app, "key", startsOnly, { 912L }, 100L, foreground, sessionClock = System::currentTimeMillis)
         val home = buildActivity(HomeActivity::class.java).create().start().resume()
         home.get().draw()
         home.get().draw()
@@ -322,7 +322,7 @@ class MeasuringTest {
 
     @Test fun initAfterCreationSkipsCold() {
         val home = buildActivity(HomeActivity::class.java).create()
-        client = Duckpanel.init(app, "key", startsOnly, { 912L }, 100L, { true }, System::currentTimeMillis)
+        client = Duckpanel.init(app, "key", startsOnly, { 912L }, 100L, { true }, sessionClock = System::currentTimeMillis)
         home
             .start()
             .resume()
@@ -333,7 +333,7 @@ class MeasuringTest {
 
     @Test fun warmReturnWithNewActivityIncludesCreation() {
         var now = 100L
-        client = Duckpanel.init(app, "key", startsOnly, { now }, 100L, { false }, System::currentTimeMillis)
+        client = Duckpanel.init(app, "key", startsOnly, { now }, 100L, { false }, sessionClock = System::currentTimeMillis)
         val home = buildActivity(HomeActivity::class.java).create().start().resume()
         home.pause().stop().destroy()
         now = 5000

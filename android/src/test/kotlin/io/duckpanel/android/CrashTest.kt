@@ -1,6 +1,8 @@
 package io.duckpanel.android
 
 import com.sun.net.httpserver.HttpServer
+import io.duckpanel.AttachmentSource
+import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -19,6 +21,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.zip.GZIPInputStream
 
+@OptIn(DuckpanelInternal::class)
 @RunWith(RobolectricTestRunner::class)
 class CrashTest {
     private val app get() = RuntimeEnvironment.getApplication()
@@ -39,6 +42,64 @@ class CrashTest {
     @Before fun install() = Thread.setDefaultUncaughtExceptionHandler(previous)
 
     @After fun restore() = Thread.setDefaultUncaughtExceptionHandler(original)
+
+    @Test fun savesBeforeCaptureAndChainsAfterFiles() {
+        var saved = false
+        var files = emptyList<String>()
+        Thread.setDefaultUncaughtExceptionHandler { _, _ ->
+            files =
+                app.filesDir
+                    .walk()
+                    .filter { it.parentFile?.name == "attachments" }
+                    .map { it.extension }
+                    .sorted()
+                    .toList()
+        }
+        val client = Duckpanel.init(app, "key", options.copy(attachLogs = true))
+        try {
+            client.attachmentSource(
+                object : AttachmentSource {
+                    override fun screenshot(mask: Boolean) = null
+
+                    override fun log(): List<String> {
+                        saved = app.filesDir.walk().any { it.name == "state.json" && it.readText().contains("outer crash") }
+                        return listOf("line")
+                    }
+                },
+            )
+            Thread.getDefaultUncaughtExceptionHandler()!!.uncaughtException(Thread(), Exception("outer crash"))
+            assertEquals(true, saved)
+            assertEquals(listOf("bin", "json"), files)
+        } finally {
+            client.close().join()
+        }
+    }
+
+    @Test fun nestedCrashAndThrowingSourceStillChain() {
+        val client = Duckpanel.init(app, "key", options.copy(attachLogs = true))
+        try {
+            val handler = Thread.getDefaultUncaughtExceptionHandler()!!
+            val thread = Thread()
+            val outer = Exception("outer")
+            val inner = Exception("inner")
+            var reads = 0
+            client.attachmentSource(
+                object : AttachmentSource {
+                    override fun screenshot(mask: Boolean) = null
+
+                    override fun log(): Nothing {
+                        if (++reads == 1) handler.uncaughtException(thread, inner)
+                        error("failed")
+                    }
+                },
+            )
+            handler.uncaughtException(thread, outer)
+            assertEquals(listOf(thread to inner, thread to outer), calls)
+            assertEquals(1, reads)
+        } finally {
+            client.close().join()
+        }
+    }
 
     @Test fun disabled() {
         val client = Duckpanel.init(app, "key", options.copy(captureErrors = false))

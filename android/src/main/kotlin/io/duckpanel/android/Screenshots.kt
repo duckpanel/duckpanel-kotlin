@@ -25,7 +25,6 @@ import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.ImageView
 import android.widget.TextView
-import io.duckpanel.AttachmentSource
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.Screenshot
 import java.io.ByteArrayOutputStream
@@ -39,8 +38,7 @@ internal class Screenshots(
     private val request: (Window, Bitmap, PixelCopy.OnPixelCopyFinishedListener, Handler) -> Unit = { window, bitmap, listener, handler ->
         if (Build.VERSION.SDK_INT >= 26) PixelCopy.request(window, bitmap, listener, handler)
     },
-) : AttachmentSource,
-    Application.ActivityLifecycleCallbacks {
+) : Application.ActivityLifecycleCallbacks {
     val thread = HandlerThread("duckpanel-capture").apply { start() }
     private val handler = Handler(thread.looper)
 
@@ -109,9 +107,7 @@ internal class Screenshots(
         state: Bundle,
     ) = Unit
 
-    override fun log(): List<String>? = null
-
-    override fun screenshot(mask: Boolean): Screenshot? {
+    fun screenshot(mask: Boolean): Screenshot? {
         val image = bitmap(mask) ?: return null
         return Screenshot("image/jpeg") { retry ->
             val bytes = ByteArrayOutputStream()

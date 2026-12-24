@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import io.duckpanel.AttachmentSource
 import io.duckpanel.DuckpanelClient
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
@@ -77,6 +78,7 @@ object Duckpanel {
             ActivityManager.getMyMemoryState(info)
             info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
         },
+        runLogcat: (List<String>) -> java.lang.Process = { ProcessBuilder(it).start() },
         sessionClock: () -> Long,
     ): DuckpanelClient {
         active?.let { return it.init(projectKey, options) }
@@ -97,7 +99,7 @@ object Duckpanel {
                 Thread
                     .UncaughtExceptionHandler { thread, error ->
                         try {
-                            if (error !is CancellationException) client.captureFatal(error)
+                            if (error !is CancellationException) client.captureCrash(error)
                         } finally {
                             previous?.uncaughtException(thread, error)
                         }
@@ -107,18 +109,26 @@ object Duckpanel {
             }
         active = sdk
         (context.applicationContext as? Application)?.let { app ->
-            if (options.attachScreenshot && Build.VERSION.SDK_INT >= 26) {
-                val screenshots = Screenshots(app)
+            val screenshots = if (options.attachScreenshot && Build.VERSION.SDK_INT >= 26) Screenshots(app) else null
+            if (screenshots != null) {
                 if (context is Activity && context is LifecycleOwner) {
                     Handler(Looper.getMainLooper()).post {
                         val state = runCatching { context.lifecycle.currentState }.getOrNull()
                         if (state == Lifecycle.State.RESUMED) screenshots.onActivityResumed(context)
                     }
                 }
-                client.attachmentSource(screenshots)
+            }
+            if (screenshots != null || options.attachLogs) {
+                client.attachmentSource(
+                    object : AttachmentSource {
+                        override fun screenshot(mask: Boolean) = screenshots?.screenshot(mask)
+
+                        override fun log() = if (options.attachLogs) readLog(runLogcat) else null
+                    },
+                )
                 client.onClosed {
                     client.attachmentSource(null)
-                    screenshots.close()
+                    screenshots?.close()
                 }
             }
             val coldCandidate =

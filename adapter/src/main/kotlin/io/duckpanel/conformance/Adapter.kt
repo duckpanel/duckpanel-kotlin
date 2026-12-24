@@ -58,6 +58,7 @@ fun main() {
                     add("hangs")
                     add("screenshot")
                     add("masking")
+                    add("logs")
                 },
             )
             put(
