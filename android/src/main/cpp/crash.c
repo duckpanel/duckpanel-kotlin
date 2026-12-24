@@ -34,7 +34,7 @@ int duckpanel_test_fault_after_first_write;
 #endif
 
 // Removes arm64 pointer authentication bits. xpaclri is a NOP on CPUs without them and keeps
-// the top byte, which the CPU ignores in user addresses, so that is cleared too.
+// the top byte, which can carry a tag. User code addresses never set it, so it is cleared.
 static inline uintptr_t strip(uintptr_t value) {
 #ifdef __aarch64__
     register uintptr_t x30 __asm__("x30") = value;
