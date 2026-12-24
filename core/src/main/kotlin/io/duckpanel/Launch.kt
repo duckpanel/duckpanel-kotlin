@@ -110,7 +110,42 @@ internal class Launch(
         mark.delete()
     }
 
-    private fun previousPid(): Int? =
+    fun saveHang(candidate: JsonObject) = hang.write(JsonObject(candidate + identity()))
+
+    fun clearHang() = hang.delete()
+
+    private fun savedHang(pid: Int): JsonObject? =
+        runCatching {
+            require(hang.length() in 1..1048576)
+            val fields = Json.parseToJsonElement(hang.readText()).jsonObject
+            require(fields["v"] == JsonPrimitive(1) && fields["pid"] == JsonPrimitive(pid))
+            require(fields["\$error_type"] == JsonPrimitive("Hang"))
+            require(fields["\$mechanism"] == JsonPrimitive("hang"))
+            require(fields["\$fatal"] == JsonPrimitive(true) && fields["\$handled"] == JsonPrimitive(false))
+            val message = fields.getValue("\$error_message").jsonPrimitive
+            require(message.isString && Regex("Main thread blocked for at least [1-9][0-9]* ms").matches(message.content))
+            val time = fields.getValue("time").jsonPrimitive
+            require(!time.isString && time.long > 0)
+            fields["\$screen_name"]?.let { require(it.jsonPrimitive.isString) }
+            val frames = fields.getValue("\$frames") as JsonArray
+            require(frames.size <= 100)
+            for (item in frames) {
+                val frame = item.jsonObject
+                require(frame.getValue("function").jsonPrimitive.isString && frame.getValue("file").jsonPrimitive.isString)
+                require(frame["in_app"] in listOf(JsonPrimitive(true), JsonPrimitive(false)))
+                frame["line"]?.let { require(it == JsonPrimitive(it.jsonPrimitive.int)) }
+                require(frame.keys.all { it in setOf("function", "file", "line", "in_app") })
+            }
+            fields
+        }.getOrNull()
+
+    private data class Run(
+        val pid: Int,
+        val start: Long,
+        val debugger: Boolean,
+    )
+
+    private fun previousRun(): Run? =
         runCatching {
             require(runFile.length() in 1..1024)
             val fields = Json.parseToJsonElement(runFile.readText()).jsonObject
@@ -121,23 +156,28 @@ internal class Launch(
             require(fields["debugger"] == JsonPrimitive(debugger))
             val pid = fields.getValue("pid").jsonPrimitive.int
             require(pid > 0 && fields["pid"] == JsonPrimitive(pid))
-            pid
+            Run(pid, start, debugger)
         }.getOrNull()
 
     fun recover(
         optedOut: Boolean,
         capture: Boolean,
+        sendHang: ((JsonObject) -> Unit)?,
         send: (NativeCrash) -> Boolean,
     ) {
-        val previous = previousPid()
+        val previous = previousRun()
         try {
             if (optedOut) clear() else begin()
             if (previous == null) return
             if (!optedOut && capture) {
-                val crash = runCatching { platform.nativeCrash(previous) }.getOrNull()
-                if (crash != null && !send(crash)) return
+                val crash = runCatching { platform.nativeCrash(previous.pid) }.getOrNull()
+                if (crash != null) {
+                    if (!send(crash)) return
+                } else if (!previous.debugger && sendHang != null) {
+                    savedHang(previous.pid)?.let(sendHang)
+                }
             }
-            platform.finished(previous)
+            platform.finished(previous.pid)
         } finally {
             hang.delete()
             mark.delete()

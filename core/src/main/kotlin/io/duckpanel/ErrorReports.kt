@@ -22,7 +22,7 @@ private fun JsonObject.bytes() = toString().encodeToByteArray().size
 
 private fun JsonObject.objects(key: String) = (this[key] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
 
-private fun frame(element: StackTraceElement) =
+internal fun frame(element: StackTraceElement) =
     buildJsonObject {
         val name = element.className
         put("function", "$name.${element.methodName}".capped())

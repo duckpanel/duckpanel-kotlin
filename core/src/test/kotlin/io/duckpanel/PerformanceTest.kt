@@ -797,4 +797,13 @@ class PerformanceTest {
         }
         assertTrue(received.isEmpty())
     }
+
+    @Test fun hangErrorClamp() {
+        val options = DuckpanelOptions(storageDirectory = dir, captureErrors = true, hangErrorMs = 100, logger = { warnings.add(it) })
+        val client = Duckpanel().init("key", options)
+        client.hasOptedOut().join()
+        assertEquals(500L, client.hangErrorMs())
+        assertTrue("duckpanel: hangErrorMs clamped to 500" in warnings)
+        client.close().join()
+    }
 }

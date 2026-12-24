@@ -9,6 +9,7 @@ import io.duckpanel.Duckpanel
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
 import io.duckpanel.PerformanceOptions
+import io.duckpanel.Platform
 import io.duckpanel.SDK_NAME
 import io.duckpanel.SDK_VERSION
 import io.duckpanel.Screenshot
@@ -160,6 +161,7 @@ private fun JsonObject.options(): DuckpanelOptions {
                 else -> Double.NaN
             },
         storageDirectory = File(System.getenv("DUCKPANEL_CONFORMANCE_STATE_DIR")),
+        hangErrorMs = get("hang_error_ms")?.jsonPrimitive?.double?.toLong() ?: defaults.hangErrorMs,
         hangThresholdMs = get("hang_threshold_ms")?.jsonPrimitive?.double?.toLong() ?: defaults.hangThresholdMs,
         networkName =
             if (get("network_name") == JsonPrimitive("test")) {
@@ -185,11 +187,26 @@ private fun JsonObject.options(): DuckpanelOptions {
         maxQueuedEvents = get("max_queued_events")?.jsonPrimitive?.int ?: defaults.maxQueuedEvents,
         optOutByDefault = get("opt_out_by_default")?.jsonPrimitive?.boolean ?: defaults.optOutByDefault,
         ttl = get("ttl"),
-        captureErrors = get("capture_errors")?.jsonPrimitive?.boolean ?: defaults.captureErrors,
+        captureErrors = get("capture_errors")?.jsonPrimitive?.boolean ?: true,
         environment = get("environment")?.jsonPrimitive?.content ?: defaults.environment,
         release = get("release")?.jsonPrimitive?.content,
         appVersion = get("app_version")?.jsonPrimitive?.content,
     )
+}
+
+private object AdapterPlatform : Platform {
+    override val pid = ProcessHandle.current().pid().toInt()
+
+    override fun nativeCrash(previousPid: Int) = null
+
+    override fun exitRecord(
+        previousPid: Int,
+        previousStart: Long,
+    ) = null
+
+    override fun finished(previousPid: Int) = Unit
+
+    override fun crashContext(json: String) = Unit
 }
 
 private fun Duckpanel.execute(command: JsonObject): JsonElement {
@@ -197,7 +214,7 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
     val options = command["options"]?.jsonObject ?: JsonObject(emptyMap())
     when (cmd) {
         "init" -> {
-            init(command.text("key"), options.options())
+            init(command.text("key"), options.options(), emptyMap(), "production", AdapterPlatform)
             return JsonNull
         }
         "endpoint" -> {
@@ -221,7 +238,12 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
         "mark_no_capture" -> marked = command.getValue("on").jsonPrimitive.boolean
         "perf_start" -> client.recordAppStart(command.getValue("duration_ms").jsonPrimitive.double, command.text("kind"))
         "perf_screen" -> client.recordScreenLoad(command.getValue("duration_ms").jsonPrimitive.double)
-        "perf_hang" -> client.recordHang(command.getValue("duration_ms").jsonPrimitive.double)
+        "perf_hang" -> {
+            val duration = command.getValue("duration_ms").jsonPrimitive.double
+            val threshold = client.hangErrorMs()
+            if (threshold != null && duration >= threshold) client.hangStack(Thread.currentThread().stackTrace)
+            if (command["recovers"]?.jsonPrimitive?.boolean != false) client.recordHang(duration)
+        }
         "perf_calls" ->
             command.getValue("calls").jsonArray.forEach {
                 val call = it.jsonObject

@@ -58,13 +58,15 @@ class LaunchTest {
 
     private inner class Fake(
         override val pid: Int = 42,
+        val native: Boolean = true,
     ) : Platform {
         val reads = mutableListOf<Int>()
         val contexts = mutableListOf<String>()
         var done: Int? = null
         var saved: JsonArray? = null
 
-        override fun nativeCrash(previousPid: Int): NativeCrash {
+        override fun nativeCrash(previousPid: Int): NativeCrash? {
+            if (!native) return null
             reads.add(previousPid)
             return crash
         }
@@ -92,7 +94,7 @@ class LaunchTest {
     @Test fun previousCrashSavedBeforeCleanup() {
         Duckpanel().init("key", options).close().join()
         assertFalse(dir.resolve("run.json").exists())
-        start().close().join()
+        start().also { it.hangStack(stack) }.close().join()
         assertEquals(JsonPrimitive(42), read("run.json")["pid"])
         val fake = Fake(43)
         start(fake).close().join()
@@ -200,5 +202,102 @@ class LaunchTest {
         assertFalse("data" in trail.last().jsonObject)
         assertTrue("data" in trail[trail.lastIndex - 1].jsonObject)
         client.close().join()
+    }
+
+    private val stack = arrayOf(StackTraceElement("Ui", "waitForData", "Ui.kt", 12))
+
+    private fun events() = read("state.json").getValue("events").jsonArray.map { it.jsonObject }
+
+    @Test fun recoveredHang() {
+        val client = start()
+        client.screen("home").join()
+        client.hangStack(stack)
+        client.hasOptedOut().join()
+        assertTrue(dir.resolve("hang.json").exists())
+        client.recordHang(2500.0)
+        client.hasOptedOut().join()
+        assertFalse(dir.resolve("hang.json").exists())
+        val (number, error) = events().takeLast(2)
+        assertEquals(JsonPrimitive("\$hang"), number["event"])
+        assertEquals(JsonPrimitive(2500), number.getValue("props").jsonObject["\$duration_ms"])
+        assertEquals(JsonPrimitive("\$error"), error["event"])
+        val props = error.getValue("props").jsonObject
+        assertEquals(JsonPrimitive("Hang"), props["\$error_type"])
+        assertEquals(JsonPrimitive("Main thread blocked for at least 2000 ms"), props["\$error_message"])
+        assertEquals(JsonPrimitive("hang"), props["\$mechanism"])
+        assertEquals(JsonPrimitive(false), props["\$handled"])
+        assertEquals(JsonPrimitive(false), props["\$fatal"])
+        assertEquals(JsonPrimitive("home"), props["\$screen_name"])
+        assertEquals(
+            JsonPrimitive("Ui.waitForData"),
+            props
+                .getValue("\$frames")
+                .jsonArray
+                .single()
+                .jsonObject["function"],
+        )
+        client.close().join()
+    }
+
+    @Test fun shorterHang() {
+        val client = start()
+        client.hangStack(stack)
+        client.recordHang(1999.0)
+        client.register(JsonObject(emptyMap())).join()
+        assertFalse(dir.resolve("hang.json").exists())
+        assertEquals(JsonPrimitive("\$hang"), events().single()["event"])
+        client.close().join()
+    }
+
+    @Test fun fatalHang() {
+        val client = start()
+        client.hangStack(stack)
+        client.close().join()
+        val saved = read("hang.json")
+        val fake = Fake(native = false)
+        start(fake).close().join()
+        val event = fake.saved!!.single().jsonObject
+        assertEquals(saved.getValue("time"), event["time"])
+        val props = event.getValue("props").jsonObject
+        assertEquals(JsonPrimitive("Hang"), props["\$error_type"])
+        assertEquals(JsonPrimitive(true), props["\$fatal"])
+        assertEquals(
+            JsonPrimitive("Ui.waitForData"),
+            props
+                .getValue("\$frames")
+                .jsonArray
+                .single()
+                .jsonObject["function"],
+        )
+        assertFalse(dir.resolve("hang.json").exists())
+    }
+
+    @Test fun debuggedHangDiscarded() {
+        val client = start()
+        client.hangStack(stack)
+        client.markDebugged()
+        client.close().join()
+        val fake = Fake(native = false)
+        start(fake).close().join()
+        assertTrue(fake.saved!!.isEmpty())
+        assertFalse(dir.resolve("hang.json").exists())
+    }
+
+    @Test fun disabledHangErrors() {
+        for (config in listOf(
+            options.copy(hangErrorMs = 0),
+            options.copy(captureErrors = false),
+            options.copy(performance = PerformanceOptions(hangs = false)),
+        )) {
+            val client = start(Fake(native = false), config)
+            assertEquals(null, client.hangErrorMs())
+            client.hangStack(stack)
+            client.hasOptedOut().join()
+            assertFalse(dir.resolve("hang.json").exists())
+            client.recordHang(2500.0)
+            client.hasOptedOut().join()
+            assertTrue(events().none { it["event"] == JsonPrimitive("\$error") })
+            client.close().join()
+        }
     }
 }

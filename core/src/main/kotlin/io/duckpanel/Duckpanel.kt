@@ -2,10 +2,13 @@
 
 package io.duckpanel
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import java.io.File
 import java.net.URI
@@ -48,6 +51,7 @@ data class DuckpanelOptions(
     val performance: PerformanceOptions = PerformanceOptions(),
     val performanceSampleRate: Double = 1.0,
     val hangThresholdMs: Long = 500,
+    val hangErrorMs: Long = 2000,
     val networkName: ((url: String, method: String, name: String) -> String?)? = null,
     val attachScreenshot: Boolean = false,
     val attachLogs: Boolean = false,
@@ -150,6 +154,7 @@ class DuckpanelClient internal constructor(
     @Volatile private var screenOptedOut = options.optOutByDefault
     private val screenLoads = ArrayDeque<Double>()
     private val hangThreshold = options.hangThresholdMs.coerceAtLeast(250)
+    private var pendingHang: JsonObject? = null
     private var lastHang = Double.NEGATIVE_INFINITY
     private var currentScreen: String? = null
     private var warnedNetworkName = false
@@ -274,14 +279,22 @@ class DuckpanelClient internal constructor(
                 previous = crash.context,
             )
                 ?: return true
+        return saveReport(report, crash.time)
+    }
+
+    private fun saveReport(
+        report: JsonObject,
+        time: Long,
+    ): Boolean {
         val automatic = JsonObject(auto + ("\$session_id" to JsonPrimitive(session.id)))
         val fitted = fitReport(report, automatic, queue.registered) ?: return true
         var saved = false
-        append("\$error", crash.time, JsonObject(fitted - "\$attachments"), defaultTtl?.eventDays(crash.time)) { saved = true }
+        append("\$error", time, JsonObject(fitted - "\$attachments"), defaultTtl?.eventDays(time)) { saved = true }
         return saved
     }
 
     private fun start() {
+        if (options.hangErrorMs in 1 until hangThreshold) options.warn("duckpanel: hangErrorMs clamped to $hangThreshold")
         if (hangThreshold != options.hangThresholdMs) options.warn("duckpanel: hangThresholdMs clamped to $hangThreshold")
         if (rate != options.performanceSampleRate) options.warn("duckpanel: performanceSampleRate clamped to $rate")
         if (threshold != options.flushAt) options.warn("duckpanel: flushAt clamped to $threshold")
@@ -303,7 +316,7 @@ class DuckpanelClient internal constructor(
             if (!optedOut) queue.trim(cap)
             runCatching { attachments.recover(storage.attachmentDirectory, queue, optedOut) }.getOrElse { Unit }
             runCatching {
-                launch?.recover(optedOut, options.captureErrors, ::recoverCrash)
+                launch?.recover(optedOut, options.captureErrors, if (hangErrorMs() != null) ::recoverHang else null, ::recoverCrash)
             }.onFailure { options.warn("duckpanel: cannot recover previous run") }
             publishContext()
             if (optedOut) {
@@ -580,20 +593,90 @@ class DuckpanelClient internal constructor(
         }
     }
 
+    /** Not part of the supported API. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    fun hangErrorMs(): Long? =
+        options.hangErrorMs.takeIf { it > 0 && options.performance.hangs && options.captureErrors }?.coerceAtLeast(hangThreshold)
+
+    /** Not part of the supported API. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    fun hangStack(stack: Array<StackTraceElement>) {
+        val threshold = hangErrorMs() ?: return
+        val time = System.currentTimeMillis()
+        change {
+            if (optedOut) return@change
+            val candidate =
+                buildJsonObject {
+                    put("time", time)
+                    put("\$error_type", "Hang")
+                    put("\$error_message", "Main thread blocked for at least $threshold ms")
+                    put("\$mechanism", "hang")
+                    put("\$handled", false)
+                    put("\$fatal", true)
+                    put("\$frames", JsonArray(stack.take(100).map(::frame)))
+                    currentScreen?.let { put("\$screen_name", it) }
+                }
+            pendingHang = candidate
+            launch?.saveHang(candidate)
+        }
+    }
+
+    private fun recoverHang(candidate: JsonObject) = reportHang(candidate, true)
+
+    private fun reportHang(
+        candidate: JsonObject,
+        fatal: Boolean,
+    ) {
+        val time = candidate.getValue("time").jsonPrimitive.long
+        val report =
+            errors.report(
+                "Hang",
+                candidate.getValue("\$error_message").jsonPrimitive.content,
+                "hang",
+                false,
+                fatal,
+                candidate.getValue("\$frames") as JsonArray,
+                null,
+                time,
+                screen = candidate["\$screen_name"]?.jsonPrimitive?.content,
+            ) ?: return
+        saveReport(report, time)
+    }
+
     /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
     @DuckpanelInternal
     @JvmSynthetic
     public fun recordHang(ms: Double) {
-        record(PerformanceKind.HANGS, ms) { now, duration ->
-            if (duration < hangThreshold || now - lastHang < 10_000) return@record
-            lastHang = now
-            val fields =
-                buildJsonObject {
-                    put("\$duration_ms", duration)
-                    currentScreen?.let { put("\$screen_name", it) }
-                }
-            queuePerformance("\$hang", fields)
+        val now = monotonicClock()
+        change {
+            val candidate = pendingHang
+            pendingHang = null
+            try {
+                if (optedOut || !measures(PerformanceKind.HANGS)) return@change
+                val duration = Math.round(ms)
+                if (!ms.isFinite() || duration < 0) return@change options.warn("duckpanel: invalid duration, ignored")
+                recordHangNumber(now, duration)
+                if (candidate != null && ms >= (hangErrorMs() ?: return@change)) reportHang(candidate, false)
+            } finally {
+                launch?.clearHang()
+            }
         }
+    }
+
+    private fun recordHangNumber(
+        now: Double,
+        duration: Long,
+    ) {
+        if (duration < hangThreshold || now - lastHang < 10_000) return
+        lastHang = now
+        val fields =
+            buildJsonObject {
+                put("\$duration_ms", duration)
+                currentScreen?.let { put("\$screen_name", it) }
+            }
+        queuePerformance("\$hang", fields)
     }
 
     /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
@@ -843,6 +926,7 @@ class DuckpanelClient internal constructor(
             queue.registered = JsonObject(emptyMap())
             errors.clear()
             session = Session()
+            pendingHang = null
             launch?.clear()
             publishContext()
             save()
@@ -853,6 +937,7 @@ class DuckpanelClient internal constructor(
             pendingReports.clear()
             clearUploads()
             errors.clear()
+            pendingHang = null
             launch?.clear()
             timers.clear()
             endWindow(discard = true)
