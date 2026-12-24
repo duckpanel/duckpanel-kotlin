@@ -74,8 +74,16 @@ internal class Measuring(
         runCatching(action).getOrElse { Unit }
     }
 
-    fun start() {
-        if (options.hangs) client.onConsent { safely { updateWatchdog(it) } }
+    private var nativeConsent: ((Boolean) -> Unit)? = null
+
+    fun start(nativeConsent: ((Boolean) -> Unit)? = null) {
+        this.nativeConsent = nativeConsent
+        if (options.hangs || nativeConsent != null) {
+            client.onConsent { choice ->
+                if (options.hangs) safely { updateWatchdog(choice) }
+                safely { nativeConsent?.invoke(choice) }
+            }
+        }
         if (options.screenLoad || options.frames) {
             client.sampled().thenAccept { enabled ->
                 main.post {
@@ -103,7 +111,7 @@ internal class Measuring(
         frameHandler?.looper?.quit()
         frameHandler = null
         started = 0
-        if (options.hangs) client.onConsent(null)
+        if (options.hangs) client.onConsent(nativeConsent)
         updateWatchdog()
         resumed = null
         pending = null

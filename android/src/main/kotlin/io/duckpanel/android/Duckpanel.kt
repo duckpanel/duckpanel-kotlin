@@ -12,6 +12,7 @@ import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.system.Os
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.View
@@ -23,6 +24,7 @@ import io.duckpanel.AttachmentSource
 import io.duckpanel.DuckpanelClient
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
+import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import kotlin.math.roundToInt
@@ -81,6 +83,7 @@ object Duckpanel {
         },
         runLogcat: (List<String>) -> java.lang.Process = { ProcessBuilder(it).start() },
         isDebugger: () -> Boolean = Debug::isDebuggerConnected,
+        nativeFactory: ((String) -> Unit) -> NativeCrashes = { NativeCrashes(it) },
         sessionClock: () -> Long,
     ): DuckpanelClient {
         active?.let { return it.init(projectKey, options) }
@@ -93,7 +96,8 @@ object Duckpanel {
         val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val resolved = options.copy(storageDirectory = directory, appVersion = options.appVersion ?: packageVersion(context))
         val sdk = io.duckpanel.Duckpanel(sessionClock)
-        val platform = AndroidPlatform(context.applicationContext)
+        val native = if (options.captureErrors) nativeFactory(resolved.logger) else null
+        val platform = AndroidPlatform(context.applicationContext, directory.resolve("native"), native, resolved.logger)
         val client = sdk.init(projectKey, resolved, deviceProperties(context), if (debug) "development" else "production", platform)
         if (sdk.currentClient {} == null) return client
         if (runCatching(isDebugger).getOrDefault(false)) client.markDebugged()
@@ -112,6 +116,7 @@ object Duckpanel {
                 null
             }
         active = sdk
+        client.onReset { platform.reset() }
         (context.applicationContext as? Application)?.let { app ->
             val screenshots = if (options.attachScreenshot && Build.VERSION.SDK_INT >= 26) Screenshots(app) else null
             if (screenshots != null) {
@@ -146,11 +151,12 @@ object Duckpanel {
                             foregroundAtLaunch()
                     }.getOrDefault(false)
             val measuring = Measuring(app, client, options.performance, clock, processStart, coldCandidate, isDebugger)
-            measuring.start()
+            measuring.start(platform::consent)
             client.onClosed { onMain { measuring.stop() } }
-        }
+        } ?: client.onConsent(platform::consent)
         client.onClosed {
             synchronized(this) {
+                runCatching<Unit> { native?.uninstall() }.getOrElse { Unit }
                 active = null
                 if (handler != null && Thread.getDefaultUncaughtExceptionHandler() === handler) {
                     Thread.setDefaultUncaughtExceptionHandler(previous)
@@ -206,17 +212,73 @@ object Duckpanel {
 @OptIn(DuckpanelInternal::class)
 private class AndroidPlatform(
     private val context: Context,
+    private val directory: File,
+    private val native: NativeCrashes?,
+    private val warn: (String) -> Unit,
 ) : io.duckpanel.Platform {
     override val pid = Process.myPid()
 
-    override fun nativeCrash(previousPid: Int) = null
+    private val current = directory.resolve("$pid.crash")
+    private var lastContext: ByteArray? = null
+    private var optedOut = true
+
+    private fun clean(keep: Set<File> = emptySet()) {
+        directory.listFiles()?.forEach {
+            if (it.extension == "crash" && it !in keep) it.delete()
+        }
+    }
+
+    override fun nativeCrash(previousPid: Int): io.duckpanel.NativeCrash? {
+        val previous = directory.resolve("$previousPid.crash")
+        clean(setOf(current, previous))
+        val info = context.applicationInfo
+        return NativeRecord(
+            info.sourceDir.orEmpty(),
+            info.nativeLibraryDir.orEmpty(),
+            inode = { runCatching { Os.stat(it).st_ino }.getOrNull() },
+        ).read(previous, previousPid)
+    }
+
+    private fun install() {
+        val handler = native ?: return
+        if (optedOut) return
+        runCatching {
+            directory.mkdirs()
+            if (handler.install(current.path)) lastContext?.let(handler::setContext)
+        }.getOrElse { warn("duckpanel: native crash capture unavailable") }
+    }
+
+    private fun clear() {
+        lastContext = null
+        runCatching<Unit> { native?.uninstall() }.getOrElse { Unit }
+        clean()
+    }
+
+    fun consent(choice: Boolean) {
+        optedOut = choice
+        runCatching { if (choice) clear() else install() }.getOrElse { Unit }
+    }
+
+    fun reset() {
+        runCatching {
+            if (optedOut) return@runCatching clean()
+            clear()
+            install()
+        }.getOrElse { Unit }
+    }
 
     override fun exitRecord(
         previousPid: Int,
         previousStart: Long,
     ) = ExitRecords(context).read(previousPid, previousStart)
 
-    override fun finished(previousPid: Int) = Unit
+    override fun finished(previousPid: Int) {
+        directory.resolve("$previousPid.crash").delete()
+    }
 
-    override fun crashContext(json: String) = Unit
+    override fun crashContext(json: String) {
+        val bytes = json.encodeToByteArray()
+        lastContext = bytes
+        native?.setContext(bytes)
+    }
 }

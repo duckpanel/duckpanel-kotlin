@@ -185,6 +185,7 @@ class DuckpanelClient internal constructor(
     private lateinit var queue: DeliveryQueue
     private var session = Session()
     private val auto = automaticProperties(options.appVersion, platformProperties)
+    private var resetListener: (() -> Unit)? = null
     private var consentListener: ((Boolean) -> Unit)? = null
 
     /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
@@ -195,6 +196,13 @@ class DuckpanelClient internal constructor(
             consentListener = listener
             notifyConsent()
         }
+    }
+
+    /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun onReset(listener: (() -> Unit)?) {
+        submit { resetListener = listener }
     }
 
     private fun notifyConsent() {
@@ -950,6 +958,7 @@ class DuckpanelClient internal constructor(
             session = Session()
             pendingHang = null
             launch?.clear()
+            runCatching<Unit> { resetListener?.invoke() }.getOrElse { Unit }
             publishContext()
             save()
         }
@@ -1026,6 +1035,7 @@ class DuckpanelClient internal constructor(
             screenListener = null
             worker.execute {
                 consentListener = null
+                resetListener = null
                 clearUploads()
                 try {
                     pendingReports.forEach { it() }

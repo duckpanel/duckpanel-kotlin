@@ -1,13 +1,13 @@
 package io.duckpanel.android
 
-internal class NativeCrashes(
+internal open class NativeCrashes(
     private val warn: (String) -> Unit,
     private val load: () -> Unit = { System.loadLibrary("duckpanel") },
 ) {
     private var unavailable = false
     private var installed = false
 
-    @Synchronized fun install(path: String): Boolean {
+    @Synchronized open fun install(path: String): Boolean {
         if (unavailable || installed) return installed
         installed =
             runCatching {
@@ -21,11 +21,11 @@ internal class NativeCrashes(
         return installed
     }
 
-    @Synchronized fun setContext(bytes: ByteArray) {
+    @Synchronized open fun setContext(bytes: ByteArray) {
         if (installed) runCatching { nativeSetContext(bytes) }.getOrElse { Unit }
     }
 
-    @Synchronized fun uninstall() {
+    @Synchronized open fun uninstall() {
         if (installed) runCatching { nativeUninstall() }.getOrElse { Unit }
         installed = false
     }
