@@ -108,7 +108,12 @@ private fun request(
     val proxy = ProxySelector.getDefault()?.select(uri)?.firstOrNull() ?: Proxy.NO_PROXY
     val httpProxy = proxy.type() == Proxy.Type.HTTP
     val address = proxy.address() as? InetSocketAddress
-    val target = if (httpProxy && address != null) InetSocketAddress(address.hostString, address.port) else InetSocketAddress(host, port)
+    val target =
+        when {
+            proxy.type() == Proxy.Type.SOCKS -> InetSocketAddress.createUnresolved(host, port)
+            httpProxy && address != null -> InetSocketAddress(address.hostString, address.port)
+            else -> InetSocketAddress(host, port)
+        }
     Socket(if (httpProxy) Proxy.NO_PROXY else proxy).use { socket ->
         socket.connect(target, 10000)
         socket.soTimeout = 30000

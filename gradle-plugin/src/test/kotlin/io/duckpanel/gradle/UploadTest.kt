@@ -1,6 +1,8 @@
 package io.duckpanel.gradle
 
 import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
 import org.gradle.testkit.runner.GradleRunner
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
@@ -10,9 +12,12 @@ import java.lang.ref.WeakReference
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.logging.Logger
 import java.util.zip.GZIPInputStream
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 import kotlin.system.exitProcess
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -50,39 +55,42 @@ class UploadTest {
     private var count = 0
     private val bodies = mutableMapOf<String, ByteArray>()
     private val fixtures = mapOf("arm64-v8a" to elf, "x86_64" to elf.clone().apply { this[18] = 62 })
-    private val server =
-        HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-            createContext("/") { x ->
-                x.use {
-                    calls.add("${x.requestMethod} ${x.requestURI}")
+    private val loopback = InetSocketAddress("127.0.0.1", 0)
+    private val server = HttpServer.create(loopback, 0).apply { startFake() }
 
-                    fun reply(
-                        code: Int,
-                        json: String,
-                    ) {
-                        x.sendResponseHeaders(code, json.length.toLong())
-                        x.responseBody.write(json.toByteArray())
+    private fun HttpServer.startFake() {
+        createContext("/") { x ->
+            x.use {
+                calls.add("${x.requestMethod} ${x.requestURI}")
+
+                fun reply(
+                    code: Int,
+                    json: String,
+                ) {
+                    x.sendResponseHeaders(code, json.length.toLong())
+                    x.responseBody.write(json.toByteArray())
+                }
+                when {
+                    x.requestHeaders.getFirst("Authorization") != "Bearer $token" -> reply(401, """{"error":"upload token required"}""")
+                    ++count > 30 -> {
+                        x.responseHeaders.add("Retry-After", "1")
+                        reply(429, """{"error":"too many symbol uploads"}""")
                     }
-                    when {
-                        x.requestHeaders.getFirst("Authorization") != "Bearer $token" -> reply(401, """{"error":"upload token required"}""")
-                        ++count > 30 -> {
-                            x.responseHeaders.add("Retry-After", "1")
-                            reply(429, """{"error":"too many symbol uploads"}""")
-                        }
-                        x.requestMethod == "GET" && state == null -> reply(404, """{"error":"unknown fingerprint"}""")
-                        x.requestMethod == "GET" -> reply(200, """{"state":"$state"}""")
-                        !worker -> reply(503, """{"error":"symbol conversion is not set up on this server"}""")
-                        else -> {
-                            check(x.requestHeaders.getFirst("Content-Encoding") == "gzip")
-                            val body = GZIPInputStream(x.requestBody).readBytes()
-                            bodies[calls.last()] = body
-                            reply(if (state == null) 202 else 200, """{"state":"queued"}""")
-                        }
+                    x.requestMethod == "GET" && state == null -> reply(404, """{"error":"unknown fingerprint"}""")
+                    x.requestMethod == "GET" -> reply(200, """{"state":"$state"}""")
+                    !worker -> reply(503, """{"error":"symbol conversion is not set up on this server"}""")
+                    else -> {
+                        check(x.requestHeaders.getFirst("Content-Encoding") == "gzip")
+                        val body = GZIPInputStream(x.requestBody).readBytes()
+                        bodies[calls.last()] = body
+                        reply(if (state == null) 202 else 200, """{"state":"queued"}""")
                     }
                 }
             }
-            start()
         }
+        start()
+    }
+
     private val url = "http://127.0.0.1:${server.address.port}"
     private val messages = mutableListOf<String>()
     private val warnings = mutableListOf<String>()
@@ -97,7 +105,10 @@ class UploadTest {
 
     @AfterTest fun close() = server.stop(0)
 
-    @Test fun headerTrace() {
+    private fun childUpload(
+        endpoint: String,
+        vararg options: String,
+    ): String {
         val config = dir.resolve("logging.properties")
         config.writeText(
             ".level=ALL\nhandlers=java.util.logging.ConsoleHandler\njava.util.logging.ConsoleHandler.level=ALL\n",
@@ -112,17 +123,92 @@ class UploadTest {
                 System.getProperty("java.class.path"),
                 "-Djava.util.logging.config.file=$config",
                 "-Djdk.httpclient.HttpClient.log=all",
+                *options,
                 "io.duckpanel.gradle.UploadTestKt",
                 libs.path,
-                url,
+                endpoint,
                 token,
             ).redirectErrorStream(true).start()
         val output = child.inputStream.bufferedReader().readText()
         assertEquals(0, child.waitFor(), output)
+        assertFalse(token in output, output.lineSequence().firstOrNull { token in it })
+        return output
+    }
+
+    @Test fun headerTrace() {
+        val output = childUpload(url, "-DrepeatAfterGc=true")
         assertContains(output, "lib.so uploaded")
         assertEquals(2, calls.count { it.startsWith("PUT ") })
         assertContentEquals(elf, bodies.values.single())
-        assertFalse(token in output, output.lineSequence().firstOrNull { token in it })
+    }
+
+    @Test fun httpProxy() {
+        state = "queued"
+        val endpoint = "http://127.0.0.1:12345"
+        val output =
+            childUpload(
+                endpoint,
+                "-Dhttp.proxyHost=127.0.0.1",
+                "-Dhttp.proxyPort=${server.address.port}",
+                "-Dhttp.nonProxyHosts=",
+            )
+        assertEquals(listOf("GET $endpoint/v1/symbols/check?fingerprint=$hash"), calls)
+        assertContains(output, "already there (queued)")
+    }
+
+    @Test fun https() {
+        val password = "changeit"
+        val keys = dir.resolve("keys.p12")
+        val trust = dir.resolve("trust.p12")
+        val keytool =
+            ProcessBuilder(
+                System.getProperty("java.home") + "/bin/keytool",
+                "-genkeypair",
+                "-keyalg",
+                "EC",
+                "-dname",
+                "CN=localhost",
+                "-ext",
+                "SAN=dns:localhost",
+                "-keystore",
+                keys.path,
+                "-storetype",
+                "PKCS12",
+                "-storepass",
+                password,
+            ).redirectErrorStream(true).start()
+        val result = keytool.inputStream.bufferedReader().readText()
+        assertEquals(0, keytool.waitFor(), result)
+        val store = KeyStore.getInstance(keys, password.toCharArray())
+        KeyStore.getInstance("PKCS12").apply {
+            load(null, null)
+            setCertificateEntry("server", store.getCertificate("mykey"))
+            trust.outputStream().use { store(it, password.toCharArray()) }
+        }
+        val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        managers.init(store, password.toCharArray())
+        val context = SSLContext.getInstance("TLS")
+        context.init(managers.keyManagers, null, null)
+        val https = HttpsServer.create(loopback, 0)
+        https.httpsConfigurator = HttpsConfigurator(context)
+        https.startFake()
+
+        fun send(host: String) =
+            childUpload(
+                "https://$host:${https.address.port}",
+                "-Djavax.net.ssl.trustStore=$trust",
+                "-Djavax.net.ssl.trustStorePassword=$password",
+            )
+
+        try {
+            assertContains(send("localhost"), "lib.so uploaded")
+            assertContentEquals(elf, bodies.values.single())
+            calls.clear()
+            assertContains(send("127.0.0.1"), "could not read or upload symbol file")
+            assertEquals(0, calls.size)
+        } finally {
+            https.stop(0)
+        }
     }
 
     @Test fun chunkedRedirect() {
@@ -281,6 +367,7 @@ fun main(args: Array<String>) {
     fun send() = upload(File(args[0]), args[1], args[2], ::println, ::println) {}
 
     send()
+    if (!java.lang.Boolean.getBoolean("repeatAfterGc")) return
     // Model a reused daemon where the JDK still holds its logger between builds.
     val logger = WeakReference(Logger.getLogger("sun.net.www.protocol.http.HttpURLConnection"))
     repeat(50) {
