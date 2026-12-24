@@ -8,7 +8,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
 import java.util.UUID
+import java.util.zip.GZIPOutputStream
 
 enum class AttachOn { UNHANDLED, ALL }
 
@@ -57,6 +59,22 @@ private fun String.matchesGlob(pattern: String): Boolean {
     return start <= length - parts.last().length
 }
 
+private fun cappedLines(lines: List<String>): MutableList<String> {
+    val result = mutableListOf<String>()
+    var remaining = 262144
+    for (line in lines.takeLast(500).asReversed()) {
+        // One extra character lets us detect a split UTF-8 sequence at the byte limit.
+        val bytes = line.take(2049).encodeToByteArray()
+        var end = minOf(bytes.size, 2048)
+        while (end < bytes.size && bytes[end].toInt() and 0xc0 == 0x80) end--
+        if (end > remaining) break
+        result.add(bytes.decodeToString(0, end))
+        remaining -= end + 1
+    }
+    result.reverse()
+    return result
+}
+
 internal class Attachments(
     private val options: DuckpanelOptions,
 ) {
@@ -65,25 +83,35 @@ internal class Attachments(
 
     @Volatile var source: AttachmentSource? = null
 
-    fun canHold(size: Int) = held.size < 10 && held.values.sumOf { it.bytes.size } + size <= 5242880
+    fun canHold(
+        size: Int,
+        pending: Collection<HeldAttachment> = emptyList(),
+    ) = held.size + pending.size < 10 && held.values.sumOf { it.bytes.size } + pending.sumOf { it.bytes.size } + size <= 5242880
 
     fun plan(
         report: JsonObject,
         currentScreen: String?,
         now: Double,
-    ): AttachmentInfo? {
-        if (report["\$mechanism"] != JsonPrimitive("exception")) return null
+    ): List<AttachmentInfo> {
+        if (report["\$mechanism"] != JsonPrimitive("exception")) return emptyList()
 
         fun flag(key: String) = (report[key] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
-        val handled = flag("\$handled") ?: return null
-        val fatal = flag("\$fatal") ?: return null
-        if (handled && !fatal && options.attachOn != AttachOn.ALL) return null
-        if (!options.attachScreenshot || held.size >= 10 || now - lastShot < 2000) return null
+        val handled = flag("\$handled") ?: return emptyList()
+        val fatal = flag("\$fatal") ?: return emptyList()
+        if (handled && !fatal && options.attachOn != AttachOn.ALL) return emptyList()
+        if (held.size >= 10) return emptyList()
         val screen = (report["\$screen_name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        if (options.noScreenshotOn.any { currentScreen == null || currentScreen.matchesGlob(it) }) return null
-        val type = (report["\$error_type"] as? JsonPrimitive)?.takeIf { it.isString } ?: return null
-        lastShot = now
-        return AttachmentInfo("screenshot", screen, type.content, handled, fatal, null)
+        val type = (report["\$error_type"] as? JsonPrimitive)?.takeIf { it.isString } ?: return emptyList()
+        return buildList {
+            if (options.attachScreenshot &&
+                now - lastShot >= 2000 &&
+                options.noScreenshotOn.none { currentScreen == null || currentScreen.matchesGlob(it) }
+            ) {
+                lastShot = now
+                add(AttachmentInfo("screenshot", screen, type.content, handled, fatal, null))
+            }
+            if (options.attachLogs) add(AttachmentInfo("log", screen, type.content, handled, fatal, mutableListOf()))
+        }
     }
 
     fun capture(
@@ -91,6 +119,15 @@ internal class Attachments(
         time: Long,
     ): HeldAttachment? =
         runCatching {
+            if (info.lines != null) {
+                info.lines.addAll(cappedLines(source?.log() ?: return null))
+                if (options.beforeAttachment?.invoke(info) == false) return null
+                val text = cappedLines(info.lines).joinToString("\n")
+                if (text.isEmpty()) return null
+                val buffer = ByteArrayOutputStream()
+                GZIPOutputStream(buffer).use { it.write(text.encodeToByteArray()) }
+                return HeldAttachment("log", "text/plain", buffer.toByteArray(), time)
+            }
             if (options.beforeAttachment?.invoke(info) == false) return null
             val shot = source?.screenshot(options.mask) ?: return null
             val first = shot.encode(false) ?: return null
@@ -100,22 +137,29 @@ internal class Attachments(
         }.getOrNull()
 
     fun list(
-        item: HeldAttachment,
+        items: List<HeldAttachment>,
         report: JsonObject,
         automatic: JsonObject,
         registered: JsonObject,
     ): JsonObject? {
-        if (!canHold(item.bytes.size)) return null
-        val id = UUID.randomUUID().toString()
-        val entry =
-            buildJsonObject {
-                put("id", id)
-                put("kind", item.kind)
-                put("bytes", item.bytes.size)
+        val added = mutableMapOf<String, HeldAttachment>()
+        val entries =
+            items.mapNotNull { item ->
+                if (!canHold(item.bytes.size, added.values)) {
+                    return@mapNotNull null
+                }
+                val id = UUID.randomUUID().toString()
+                added[id] = item
+                buildJsonObject {
+                    put("id", id)
+                    put("kind", item.kind)
+                    put("bytes", item.bytes.size)
+                }
             }
-        val listed = JsonObject(report + ("\$attachments" to JsonArray(listOf(entry))))
+        if (entries.isEmpty()) return null
+        val listed = JsonObject(report + ("\$attachments" to JsonArray(entries)))
         val fitted = fitReport(listed, automatic, registered) ?: return null
-        held[id] = item
+        held.putAll(added)
         return fitted
     }
 }

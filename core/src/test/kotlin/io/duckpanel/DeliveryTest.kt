@@ -25,6 +25,8 @@ import kotlin.test.assertTrue
 @OptIn(DuckpanelInternal::class)
 class DeliveryTest {
     private var now = 0.0
+    private var logCalls = 0
+    private var lines = listOf("private")
     private val masks = mutableListOf<Boolean>()
     private var shot: Screenshot? = Screenshot("image/png") { ByteArray(42) }
 
@@ -37,7 +39,7 @@ class DeliveryTest {
                     return shot
                 }
 
-                override fun log(): List<String>? = null
+                override fun log() = lines.also { logCalls++ }
             },
         )
         return client
@@ -49,6 +51,90 @@ class DeliveryTest {
     }
 
     private fun JsonObject.listing() = get("\$attachments")?.jsonArray?.single()?.jsonObject
+
+    @Test fun logsFollowScreenshotsEvenWhenMaskingFails() {
+        val client = camera(options().copy(attachScreenshot = true, attachLogs = true))
+        client.captureFatal(Exception("both"))
+        now += 2000
+        shot = null
+        client.captureFatal(Exception("log only"))
+        val kinds =
+            reports(client).map { report ->
+                report.getValue("\$attachments").jsonArray.map {
+                    it.jsonObject
+                        .getValue("kind")
+                        .jsonPrimitive.content
+                }
+            }
+        assertEquals(listOf(listOf("screenshot", "log"), listOf("log")), kinds)
+        assertEquals(2, logCalls)
+    }
+
+    @Test fun logsOffNeverReadsSource() {
+        val client = camera()
+        client.captureFatal(Exception())
+        reports(client)
+        assertEquals(0, logCalls)
+    }
+
+    @Test fun logVetoDropsThrowsOrClears() {
+        var calls = 0
+        val client =
+            camera(
+                options().copy(attachLogs = true, beforeAttachment = {
+                    when (++calls) {
+                        1 -> false
+                        2 -> error("veto")
+                        else -> {
+                            it.lines!!.clear()
+                            true
+                        }
+                    }
+                }),
+            )
+        repeat(3) { client.captureFatal(Exception("report $it")) }
+        assertTrue(reports(client).all { it.listing() == null })
+        assertEquals(3, calls)
+    }
+
+    private fun capturedLog(veto: ((AttachmentInfo) -> Boolean)? = null): String {
+        val attachments = Attachments(options().copy(attachLogs = true, beforeAttachment = veto))
+        attachments.source =
+            object : AttachmentSource {
+                override fun screenshot(mask: Boolean) = null
+
+                override fun log() = lines
+            }
+        val item = attachments.capture(AttachmentInfo("log", "Home", "Error", false, true, mutableListOf()), 0)!!
+        assertEquals("text/plain", item.type)
+        val empty = JsonObject(emptyMap())
+        val entry = attachments.list(listOf(item), empty, empty, empty)!!.listing()!!
+        assertEquals(JsonPrimitive(item.bytes.size), entry["bytes"])
+        return GZIPInputStream(item.bytes.inputStream()).bufferedReader().use { it.readText() }
+    }
+
+    @Test fun logCapsAndGzip() {
+        lines = List(600) { "line $it" } + "é".repeat(3000)
+        val expected = lines.takeLast(500).dropLast(1) + "é".repeat(1024)
+        assertEquals(expected.joinToString("\n"), capturedLog())
+        var seen: List<String>? = null
+        val edited =
+            capturedLog {
+                val copy = it.lines!!
+                seen = copy.toList()
+                copy.clear()
+                copy.add("x" + "é".repeat(2000))
+                true
+            }
+        assertEquals(expected, seen)
+        assertEquals("x" + "é".repeat(1023), edited)
+        assertEquals(601, lines.size)
+    }
+
+    @Test fun logTotalIncludesNewlinesAndKeepsNewestWholeLines() {
+        lines = List(129) { "$it".padEnd(2048, 'a') }
+        assertEquals(lines.takeLast(127).joinToString("\n"), capturedLog())
+    }
 
     @Test fun editedScreenCannotBypassExclusion() {
         val seen = mutableListOf<String?>()

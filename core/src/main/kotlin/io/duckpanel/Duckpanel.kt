@@ -337,17 +337,17 @@ class DuckpanelClient internal constructor(
                     append("\$error", time, props, defaultTtl?.eventDays(time))
                 }
                 val plan = attachments.plan(fitted, currentScreen, now)
-                if (plan == null) {
+                if (plan.isEmpty()) {
                     finish(fitted)
                 } else {
                     val saveBare = { finish(fitted) }
                     pendingReports.add(saveBare)
                     pending = {
-                        val item = attachments.capture(plan, time)
+                        val items = plan.mapNotNull { attachments.capture(it, time) }
                         val written =
                             change {
                                 if (pendingReports.remove(saveBare) && !optedOut) {
-                                    finish(item?.let { attachments.list(it, report, automatic, registered) } ?: fitted)
+                                    finish(attachments.list(items, report, automatic, registered) ?: fitted)
                                 }
                             }
                         if (written === closed) pendingSavedOnClose.join() else written.join()
