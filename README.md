@@ -136,6 +136,7 @@ import io.duckpanel.android.Duckpanel
 
 // Inside onCreate()
 val options = DuckpanelOptions(
+    captureErrors = true,
     attachScreenshot = true,
     attachLogs = true,
     noScreenshotOn = listOf("Login", "Checkout*"),
@@ -147,7 +148,7 @@ val options = DuckpanelOptions(
 Duckpanel.init(this, projectKey, options)
 ```
 
-By default, only unhandled or fatal exceptions qualify. Set `attachOn = AttachOn.ALL` (`io.duckpanel.AttachOn`) to include handled exceptions. On a crash, Android saves the report first, then stores attachments beside it. At the next start, the SDK can send them if the report is still queued, the switches remain on and the attachments are at most 24 hours old. It uploads only the attachments the server requests by ID and token.
+By default, only unhandled or fatal exceptions qualify. Set `attachOn = AttachOn.ALL` (`io.duckpanel.AttachOn`) to include handled exceptions. Automatic crash attachments require `captureErrors = true` (off by default). On a crash, Android saves the report first, then stores attachments beside it. At the next start, the SDK can send them if the report is still queued, the switches remain on and the attachments are at most 24 hours old. It uploads only the attachments the server requests by ID and token.
 
 `beforeAttachment` runs separately for each kind on the reporting thread, before taking a screenshot or after reading log lines. Returning `false` or throwing drops only that attachment. The SDK reads up to 500 recent logcat lines from your app's process, limits each line to 2,048 UTF-8 bytes and the total to 256 KiB, then compresses the edited text with gzip.
 
@@ -157,7 +158,7 @@ On Android API 26 and later, the SDK attempts at most one screenshot every two s
 
 `noScreenshotOn` matches the entire screen name, case-sensitively. Only `*` is special and matches zero or more characters. For example, `Checkout*` excludes both `Checkout` and `CheckoutDetails`. A nonempty list also blocks screenshots when the screen name is unknown.
 
-With `mask = true` (the default), the SDK covers visible `TextView` (including `EditText` and `Button`), `ImageView`, `WebView`, `SurfaceView` and `TextureView` bounds in black. It covers the **whole Compose area**, including all composables. With screenshots enabled, the SDK records bounds on each draw so it can cover both the last drawn and current positions after movement.
+With `mask = true` (the default), the SDK covers visible `TextView` (including `EditText` and `Button`), `ImageView`, `WebView`, `SurfaceView` and `TextureView` bounds in black. It covers the **whole Compose area**, including all composables. While `attachScreenshot` is on, the SDK walks the view tree on each draw to record bounds. This adds a small per-frame cost and lets the SDK mask both the last drawn and current positions after movement.
 
 Use these calls from Kotlin or Java with `io.duckpanel.android.Duckpanel`. Pass `false` as the second argument to clear a mark.
 
