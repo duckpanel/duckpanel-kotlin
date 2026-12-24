@@ -319,6 +319,8 @@ use `duckpanel { buildTypes = setOf("release", "staging") }`. Disable it
 with `duckpanel { uploadSymbols = false }` or the environment variable
 `DUCKPANEL_UPLOAD_SYMBOLS=false`.
 
+Symbol uploads use the JVM proxy settings and do not support proxy authentication.
+
 Set `DUCKPANEL_UPLOAD_TOKEN` in the build environment. The plugin reads
 the token only from there at execution time and never prints it, even
 with `--info` or `--debug`. Without a token it reads no symbol files,

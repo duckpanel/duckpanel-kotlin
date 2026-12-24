@@ -1,16 +1,21 @@
 package io.duckpanel.gradle
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
-import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.Socket
 import java.net.URI
 import java.net.URLEncoder
 import java.security.DigestOutputStream
 import java.security.MessageDigest
-import java.util.logging.Level
-import java.util.logging.Logger
 import java.util.zip.GZIPOutputStream
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 internal fun upload(
     dir: File,
@@ -86,50 +91,124 @@ private data class Reply(
             ?.replace(key, "[redacted]") ?: "unknown"
 }
 
-// Gradle forwards the JDK HTTP header trace to --debug, including Authorization.
-// Serialize changes across plugin instances and restore the daemon's logging level.
+// Keep Authorization out of JDK HTTP traces forwarded by Gradle at --debug.
 private fun request(
     url: String,
     key: String,
     body: File?,
 ): Reply {
-    val trace = Logger.getLogger("sun.net.www.protocol.http.HttpURLConnection")
-    synchronized(trace) {
-        val previous = trace.level
-        try {
-            trace.level = Level.OFF
-            return exchange(url, key, body)
-        } finally {
-            trace.level = previous
+    val uri = URI.create(url)
+    val host = uri.host ?: throw IOException()
+    val tls = uri.scheme.equals("https", true)
+    if (!tls && !uri.scheme.equals("http", true)) throw IOException()
+    if ('\r' in key || '\n' in key) throw IOException()
+    val defaultPort = if (tls) 443 else 80
+    val port = if (uri.port == -1) defaultPort else uri.port
+    val authority = if (port == defaultPort) host else "$host:$port"
+    val proxy = ProxySelector.getDefault()?.select(uri)?.firstOrNull() ?: Proxy.NO_PROXY
+    val httpProxy = proxy.type() == Proxy.Type.HTTP
+    val address = proxy.address() as? InetSocketAddress
+    val target = if (httpProxy && address != null) InetSocketAddress(address.hostString, address.port) else InetSocketAddress(host, port)
+    Socket(if (httpProxy) Proxy.NO_PROXY else proxy).use { socket ->
+        socket.connect(target, 10000)
+        socket.soTimeout = 30000
+        if (tls && httpProxy) {
+            socket.getOutputStream().send("CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\n\r\n")
+            if (socket.getInputStream().reply(tunnel = true).code !in 200..299) throw IOException()
+        }
+        val connection = if (tls) socket.secure(host, port) else socket
+        connection.use {
+            val path = uri.toASCIIString().substringAfter("://${uri.rawAuthority}").substringBefore('#')
+            val resource = if (httpProxy && !tls) "http://$authority$path" else path
+            val out = it.getOutputStream().buffered()
+            val method = if (body == null) "GET" else "PUT"
+            out.send("$method $resource HTTP/1.1\r\nHost: $authority\r\nAuthorization: Bearer $key\r\nConnection: close\r\n")
+            if (body == null) {
+                out.send("\r\n")
+            } else {
+                out.send("Transfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n")
+                GZIPOutputStream(Chunks(out).buffered(65536)).use { gzip -> body.inputStream().use { file -> file.copyTo(gzip) } }
+                out.send("0\r\n\r\n")
+            }
+            out.flush()
+            return it.getInputStream().buffered().reply()
         }
     }
 }
 
-private fun exchange(
-    url: String,
-    key: String,
-    body: File?,
-): Reply {
-    val connection = URI.create(url).toURL().openConnection() as HttpURLConnection
-    with(connection) {
-        try {
-            instanceFollowRedirects = false
-            connectTimeout = 10000
-            readTimeout = 30000
-            setRequestProperty("Authorization", "Bearer $key")
-            if (body != null) {
-                requestMethod = "PUT"
-                doOutput = true
-                setChunkedStreamingMode(65536)
-                setRequestProperty("Content-Encoding", "gzip")
-                GZIPOutputStream(outputStream).use { gzip -> body.inputStream().use { it.copyTo(gzip) } }
-            }
-            val code = responseCode
-            val stream = if (code >= 400) errorStream else inputStream
-            val json = stream?.use { it.readNBytes(8192).decodeToString() }.orEmpty()
-            return Reply(code, json, getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(0, 60) ?: 1)
-        } finally {
-            disconnect()
+private fun Socket.secure(
+    host: String,
+    port: Int,
+): SSLSocket {
+    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+    val tls = factory.createSocket(this, host, port, true) as SSLSocket
+    tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+    return tls
+}
+
+private fun OutputStream.send(text: String) = write(text.toByteArray())
+
+private class Chunks(
+    val out: OutputStream,
+) : OutputStream() {
+    override fun write(b: Int) = write(byteArrayOf(b.toByte()))
+
+    override fun write(
+        b: ByteArray,
+        off: Int,
+        len: Int,
+    ) {
+        if (len == 0) return
+        out.send("${len.toString(16)}\r\n")
+        out.write(b, off, len)
+        out.send("\r\n")
+    }
+}
+
+private fun InputStream.line(): String {
+    val text = StringBuilder()
+    while (text.length < 8192) {
+        when (val c = read()) {
+            -1 -> throw IOException()
+            10 -> return text.toString().removeSuffix("\r")
+            else -> text.append(c.toChar())
         }
     }
+    throw IOException()
+}
+
+private fun InputStream.reply(tunnel: Boolean = false): Reply {
+    val code = line().substringAfter(' ').substringBefore(' ').toIntOrNull() ?: throw IOException()
+    var delay = 1L
+    var chunked = false
+    var length = 8192
+    while (true) {
+        val header = line()
+        if (header.isEmpty()) break
+        val value = header.substringAfter(':').trim()
+        when (header.substringBefore(':').lowercase()) {
+            "retry-after" -> delay = value.toLongOrNull()?.coerceIn(0, 60) ?: 1
+            "transfer-encoding" -> chunked = value.equals("chunked", true)
+            "content-length" -> length = value.toLongOrNull()?.coerceIn(0, 8192)?.toInt() ?: throw IOException()
+        }
+    }
+    val json =
+        when {
+            tunnel || code == 204 || code == 304 -> ""
+            chunked -> readChunks()
+            else -> readNBytes(length).decodeToString()
+        }
+    return Reply(code, json, delay)
+}
+
+private fun InputStream.readChunks(): String {
+    val body = ByteArrayOutputStream()
+    while (body.size() < 8192) {
+        val size = line().substringBefore(';').trim().toLongOrNull(16) ?: throw IOException()
+        if (size < 0) throw IOException()
+        if (size == 0L) break
+        body.write(readNBytes(minOf(size, 8192L - body.size()).toInt()))
+        if (body.size() < 8192 && line().isNotEmpty()) throw IOException()
+    }
+    return body.toString(Charsets.UTF_8)
 }

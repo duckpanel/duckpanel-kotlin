@@ -6,11 +6,14 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.io.RandomAccessFile
+import java.lang.ref.WeakReference
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.logging.Logger
 import java.util.zip.GZIPInputStream
+import kotlin.system.exitProcess
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -93,6 +96,48 @@ class UploadTest {
     }
 
     @AfterTest fun close() = server.stop(0)
+
+    @Test fun headerTrace() {
+        val config = dir.resolve("logging.properties")
+        config.writeText(
+            ".level=ALL\nhandlers=java.util.logging.ConsoleHandler\njava.util.logging.ConsoleHandler.level=ALL\n",
+        )
+        val libs = dir.resolve("libs")
+        libs.mkdir()
+        libs.resolve("lib.so").writeBytes(elf)
+        val child =
+            ProcessBuilder(
+                System.getProperty("java.home") + "/bin/java",
+                "-cp",
+                System.getProperty("java.class.path"),
+                "-Djava.util.logging.config.file=$config",
+                "-Djdk.httpclient.HttpClient.log=all",
+                "io.duckpanel.gradle.UploadTestKt",
+                libs.path,
+                url,
+                token,
+            ).redirectErrorStream(true).start()
+        val output = child.inputStream.bufferedReader().readText()
+        assertEquals(0, child.waitFor(), output)
+        assertContains(output, "lib.so uploaded")
+        assertEquals(2, calls.count { it.startsWith("PUT ") })
+        assertContentEquals(elf, bodies.values.single())
+        assertFalse(token in output, output.lineSequence().firstOrNull { token in it })
+    }
+
+    @Test fun chunkedRedirect() {
+        server.createContext("/v1/symbols/check") { x ->
+            x.use {
+                x.responseHeaders.add("Location", "$url/redirect")
+                x.sendResponseHeaders(302, 0)
+                x.responseBody.write("""{"error":"moved"}""".toByteArray())
+            }
+        }
+        dir.resolve("lib.so").writeBytes(elf)
+        runUpload()
+        assertContains(warnings.single(), "HTTP 302 moved")
+        assertEquals(0, calls.size)
+    }
 
     @Test fun streams() {
         dir.resolve("lib.so").writeBytes(elf)
@@ -230,4 +275,18 @@ class UploadTest {
         build.appendText("\nduckpanel { uploadSymbols = false }")
         assertNull(assemble("Release", "--info").task(":duckpanelUploadSymbolsRelease"))
     }
+}
+
+fun main(args: Array<String>) {
+    fun send() = upload(File(args[0]), args[1], args[2], ::println, ::println) {}
+
+    send()
+    // Model a reused daemon where the JDK still holds its logger between builds.
+    val logger = WeakReference(Logger.getLogger("sun.net.www.protocol.http.HttpURLConnection"))
+    repeat(50) {
+        System.gc()
+        Thread.sleep(20)
+        if (logger.get() == null) return send()
+    }
+    exitProcess(2)
 }
