@@ -17,7 +17,14 @@ repositories {
 android {
     namespace = "io.duckpanel.android"
     compileSdk = 37
+    ndkVersion = "27.1.12297006"
+    externalNativeBuild.cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+    }
     defaultConfig {
+        externalNativeBuild.cmake.arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+        ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
         minSdk = 24
         consumerProguardFiles("consumer-rules.pro")
     }

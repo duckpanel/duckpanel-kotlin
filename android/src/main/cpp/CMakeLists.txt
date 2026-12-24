@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(duckpanel C)
+add_library(duckpanel SHARED crash.c)
+set_target_properties(duckpanel PROPERTIES C_STANDARD 11)
+target_compile_options(duckpanel PRIVATE -O2 -fno-omit-frame-pointer -Wall -Werror -fvisibility=hidden)
+target_link_options(duckpanel PRIVATE -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384)

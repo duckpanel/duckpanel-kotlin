@@ -1,2 +1,3 @@
 -dontwarn okhttp3.**
 -keepnames class androidx.compose.ui.platform.AndroidComposeView
+-keep class io.duckpanel.android.NativeCrashes { native <methods>; }
