@@ -71,8 +71,8 @@ private fun Attachments.recoverManifest(
     if (time > now || time <= now - 86400000L) return
     val event = data.getValue("event").jsonObject
     val index = queue.events.indexOf(event)
-    val batchIndex = if (index >= 0) -1 else queue.batches.indexOfFirst { event in it.body.getValue("events").jsonArray }
-    if (index < 0 && batchIndex < 0) return
+    // A saved batch may already have been sent with this batch ID.
+    if (index < 0) return
 
     val added = mutableMapOf<String, HeldAttachment>()
     for (entry in data.getValue("items").jsonArray) {
@@ -96,14 +96,6 @@ private fun Attachments.recoverManifest(
     if (added.isEmpty()) return
     val props = listedReport(event.getValue("props").jsonObject, added)
     if (props.toString().encodeToByteArray().size > 65536) return
-    val listed = JsonObject(event + ("props" to props))
-    if (index >= 0) {
-        queue.events[index] = listed
-    } else {
-        val body = queue.batches[batchIndex].body
-        val events = body.getValue("events").jsonArray.toMutableList()
-        events[events.indexOf(event)] = listed
-        queue.batches[batchIndex] = Batch(JsonObject(body + ("events" to JsonArray(events))))
-    }
+    queue.events[index] = JsonObject(event + ("props" to props))
     held.putAll(added)
 }

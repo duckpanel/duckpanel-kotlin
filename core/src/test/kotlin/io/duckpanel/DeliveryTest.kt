@@ -423,12 +423,15 @@ class DeliveryTest {
     }
 
     // Restore the state as it was at process death, before closing drains the test client.
-    private fun crash(edit: DeliveryQueue.() -> Unit = {}) {
-        val client = camera()
+    private fun crash(
+        opts: DuckpanelOptions = crashOptions,
+        edit: DeliveryQueue.() -> Unit = {},
+    ) {
+        val client = camera(opts)
         client.captureCrash(Exception("crash"))
-        val storage = Storage("a&b", crashOptions)
+        val storage = Storage("a&b", opts)
         val queue = storage.read()
-        assertEquals(2, crashFiles.list()!!.size)
+        assertEquals(if (opts.attachLogs) 3 else 2, crashFiles.list()!!.size)
         assertEquals(null, reports(client).single().listing())
         storage.save(queue.apply(edit))
     }
@@ -444,8 +447,41 @@ class DeliveryTest {
         assertTrue(crashFiles.list()!!.isEmpty())
     }
 
-    @Test fun crashRecoveryRebuildsSavedBatch() {
+    @Test fun crashRecoveryPreservesSavedBatch() {
         crash { build(1) }
+        val queue = Storage("a&b", crashOptions).read()
+        val saved = queue.batches.single().bytes
+        val release = CountDownLatch(1)
+        respond = {
+            release.await()
+            202
+        }
+        val client = start(crashOptions)
+        try {
+            val sent = take()
+            assertTrue(crashFiles.list()!!.isEmpty())
+            assertContentEquals(saved, sent)
+            assertTrue(client.attachments.held.isEmpty())
+        } finally {
+            release.countDown()
+            client.close().join()
+        }
+    }
+
+    @Test fun crashRecoveryListsScreenshotAndLogAtDefaultThreshold() {
+        val opts = crashOptions.copy(attachLogs = true)
+        crash(opts)
+        val queue = Storage("a&b", opts).read()
+        assertTrue(queue.batches.isEmpty())
+        assertEquals(1, queue.events.size)
+        val items = reports(start(opts)).single().getValue("\$attachments").jsonArray
+        val kinds = items.map { it.jsonObject.getValue("kind").jsonPrimitive }
+        assertEquals(listOf(JsonPrimitive("screenshot"), JsonPrimitive("log")), kinds)
+        assertTrue(crashFiles.list()!!.isEmpty())
+    }
+
+    @Test fun crashRecoveryListsQueuedScreenshot() {
+        crash()
         val listing = reports(start(crashOptions)).single().listing()!!
         assertEquals("42", listing["bytes"]!!.jsonPrimitive.content)
         assertEquals(JsonPrimitive("screenshot"), listing["kind"])
