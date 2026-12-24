@@ -335,6 +335,11 @@ one line and sends nothing. Files must start with the ELF signature and
 contain `.symtab`, `.debug_info` or `.zdebug_info`. The plugin explains
 why it skips stripped files and skips files over 2 GiB.
 
+The plugin uploads unstripped libraries for every ABI the build produces.
+It skips the published AAR's `libduckpanel.so` and reports that it's already
+stripped, which costs you nothing because its frames are outside your code
+and almost never appear in a report.
+
 It checks SHA-256 fingerprints before streaming missing files with gzip
 compression and respects `Retry-After`. Upload failures warn and never
 fail the build. The plugin supports Gradle's configuration cache.
@@ -351,7 +356,7 @@ to the four ABIs below. There is no `riscv64` build.
 
 | ABI | Stripped library (bytes) |
 | --- | ---: |
-| `arm64-v8a` | 17,600 |
+| `arm64-v8a` | 17,632 |
 | `armeabi-v7a` | 11,496 |
 | `x86` | 13,756 |
 | `x86_64` | 15,168 |

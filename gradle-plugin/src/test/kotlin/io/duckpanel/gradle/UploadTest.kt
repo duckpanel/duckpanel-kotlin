@@ -45,7 +45,8 @@ class UploadTest {
     private var state: String? = null
     private var worker = true
     private var count = 0
-    private var body: ByteArray? = null
+    private val bodies = mutableMapOf<String, ByteArray>()
+    private val fixtures = mapOf("arm64-v8a" to elf, "x86_64" to elf.clone().apply { this[18] = 62 })
     private val server =
         HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/") { x ->
@@ -70,10 +71,9 @@ class UploadTest {
                         !worker -> reply(503, """{"error":"symbol conversion is not set up on this server"}""")
                         else -> {
                             check(x.requestHeaders.getFirst("Content-Encoding") == "gzip")
-                            body = GZIPInputStream(x.requestBody).readBytes()
-                            check(MessageDigest.getInstance("SHA-256").digest(body).toHexString() == hash)
+                            val body = GZIPInputStream(x.requestBody).readBytes()
+                            bodies[calls.last()] = body
                             reply(if (state == null) 202 else 200, """{"state":"queued"}""")
-                            state = "queued"
                         }
                     }
                 }
@@ -98,11 +98,33 @@ class UploadTest {
         dir.resolve("lib.so").writeBytes(elf)
         runUpload()
         assertEquals(listOf("GET /v1/symbols/check?fingerprint=$hash", "PUT /v1/symbols?name=lib.so&fingerprint=$hash"), calls)
-        assertContentEquals(elf, body)
+        assertContentEquals(elf, bodies.values.single())
         state = "too_large"
         runUpload()
         assertEquals(3, calls.size)
         assertContains(warnings.single(), "too_large")
+    }
+
+    private fun writeFixtures(root: File) {
+        for ((abi, bytes) in fixtures) {
+            val file = root.resolve("$abi/libfixture.so")
+            file.parentFile.mkdirs()
+            file.writeBytes(bytes)
+        }
+    }
+
+    private fun assertBothUploads() {
+        assertEquals(2, calls.count { it.startsWith("PUT ") })
+        for (bytes in fixtures.values) {
+            val fingerprint = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+            assertContentEquals(bytes, bodies["PUT /v1/symbols?name=libfixture.so&fingerprint=$fingerprint"])
+        }
+    }
+
+    @Test fun uploadsEveryAbi() {
+        writeFixtures(dir)
+        runUpload()
+        assertBothUploads()
     }
 
     @Test fun skips() {
@@ -133,7 +155,7 @@ class UploadTest {
         dir.resolve("a").writeBytes(elf)
         runUpload()
         assertEquals(3, calls.size)
-        assertContentEquals(elf, body)
+        assertContentEquals(elf, bodies.values.single())
     }
 
     @Test fun refused() {
@@ -180,10 +202,7 @@ class UploadTest {
             android { namespace='io.duckpanel.fixture'; compileSdk=37 }
             """.trimIndent(),
         )
-        dir.resolve("src/main/jniLibs/arm64-v8a/libfixture.so").apply {
-            parentFile.mkdirs()
-            writeBytes(elf)
-        }
+        writeFixtures(dir.resolve("src/main/jniLibs"))
         dir.resolve("src/main/AndroidManifest.xml").writeText("<manifest><application/></manifest>")
 
         fun assemble(
@@ -200,8 +219,7 @@ class UploadTest {
             .build()
             .also { assertFalse(token in it.output) }
         assertContains(assemble("Release", "--info").output, "Configuration cache entry stored")
-        assertContentEquals(elf, body)
-        assertContains(calls.last(), "name=libfixture.so")
+        assertBothUploads()
         worker = false
         state = null
         val output = assemble("Release", "--debug").output
