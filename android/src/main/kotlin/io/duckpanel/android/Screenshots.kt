@@ -95,6 +95,10 @@ internal class Screenshots(
             val main = Looper.getMainLooper()
             if (Looper.myLooper() == main) task.run() else Handler(main).post(task)
             task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)?.takeIf { System.nanoTime() < deadline }
+        } catch (_: InterruptedException) {
+            task.cancel(false)
+            Thread.currentThread().interrupt()
+            null
         } catch (_: Exception) {
             task.cancel(false)
             null
@@ -111,6 +115,12 @@ internal class Screenshots(
         if (root.width == 0 || root.height == 0) return null
         val rectangles = mutableListOf<Rect>()
         if (!root.collect(mask, rectangles) || System.nanoTime() >= deadline) return null
+        // Global visible rectangles are relative to the decor, which can pan with the keyboard.
+        if (rectangles.isNotEmpty()) {
+            val location = IntArray(2)
+            root.getLocationInWindow(location)
+            rectangles.forEach { it.offset(location[0], location[1]) }
+        }
         val image = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         val done = CountDownLatch(1)
         var success = false
@@ -118,7 +128,12 @@ internal class Screenshots(
             success = it == PixelCopy.SUCCESS
             done.countDown()
         }, handler)
-        if (!done.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) || !success) return null
+        try {
+            if (!done.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) || !success) return null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
+        }
         val canvas = Canvas(image)
         val black = Paint().apply { color = Color.BLACK }
         rectangles.forEach { canvas.drawRect(it, black) }

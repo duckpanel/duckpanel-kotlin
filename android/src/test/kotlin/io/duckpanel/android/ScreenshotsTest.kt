@@ -5,6 +5,7 @@ package io.duckpanel.android
 import android.app.Activity
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
@@ -121,6 +122,67 @@ class ScreenshotsTest {
         val shot = source.screenshot(false)!!
         assertEquals("image/jpeg", shot.contentType)
         assertTrue(shot.encode(true)!!.size < shot.encode(false)!!.size)
+    }
+
+    @Test
+    fun masksPannedTextInWindowCoordinates() {
+        val label =
+            TextView(app).apply {
+                text = "Secret"
+                setTextColor(Color.RED)
+            }
+        val location = IntArray(2)
+        val capture =
+            Screenshots(app) { _, bitmap, listener, _ ->
+                // Model the window surface at its panned position.
+                bitmap.eraseColor(Color.WHITE)
+                val canvas = Canvas(bitmap)
+                canvas.translate(location[0].toFloat(), location[1].toFloat())
+                label.draw(canvas)
+                listener.onPixelCopyFinished(PixelCopy.SUCCESS)
+            }
+        val root = show(View(app), label).window.decorView
+        val parent = root.parent
+        val scroll = parent.javaClass.getDeclaredField("mCurScrollY").apply { isAccessible = true }
+        val original = scroll.getInt(parent)
+        try {
+            label.getLocationInWindow(location)
+            val top = location[1]
+            scroll.setInt(parent, 60)
+            label.getLocationInWindow(location)
+            assertEquals(top - 60, location[1])
+            val bitmap = capture.bitmap(true)!!
+            val pixels = IntArray(label.width * label.height)
+            bitmap.getPixels(pixels, 0, label.width, location[0], location[1], label.width, label.height)
+            assertEquals(setOf(Color.BLACK), pixels.toSet())
+        } finally {
+            scroll.setInt(parent, original)
+        }
+    }
+
+    @Test
+    fun preservesInterruptWhileWaitingForMain() {
+        val capture = source
+        val result =
+            FutureTask {
+                Thread.currentThread().interrupt()
+                assertNull(capture.bitmap(true))
+                Thread.currentThread().isInterrupted
+            }
+        Thread(result).start()
+        assertTrue(result.get(2, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun preservesInterruptWhileWaitingForCopy() {
+        val capture = Screenshots(app) { _, _, _, _ -> Thread.currentThread().interrupt() }
+        show()
+        try {
+            assertNull(capture.bitmap(true))
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
     }
 
     @Test
