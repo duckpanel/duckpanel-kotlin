@@ -34,7 +34,10 @@ Both modules use `Duckpanel.DEFAULT_ENDPOINT` (`https://ingest.duckpanel.io`) by
 Meets Duckpanel contract 1.3. See the [conformance report](docs/conformance/contract-1.3.txt).
 
 - [Android](android/README.md) supports API 24 and later, app-private storage, background flushing and optional uncaught exception capture.
+- The [`io.duckpanel.android` Gradle plugin](android/README.md#readable-native-crashes) uploads unstripped native symbols after release builds. Upload failures never fail the build.
 - The JVM 17 core supports manual error capture. JVM applications manage lifecycle callbacks. The instructions below cover the standalone core.
+
+Native crash, hang error, ANR and exit reports on Android require `captureErrors = true` (default `false`).
 
 ## Track events with properties
 
@@ -123,6 +126,8 @@ try {
     client.captureError(error, buildJsonObject { put("operation", "import") })
 }
 ```
+
+The error's message is sent as it is. To remove anything private from it, edit `$error_message` in `beforeSend`.
 
 ## Screenshots and logs
 

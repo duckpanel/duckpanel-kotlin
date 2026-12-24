@@ -105,11 +105,12 @@ are always measured when enabled. `webVitals` has no effect on Android.
 | `screenLoad` | `$screen_load` | Time from each automatic or manual `screen()` to the next drawn frame in the foreground. A new call replaces a pending measurement. Loads over 60 seconds are dropped. The limit is 60 in any 60 seconds. |
 | `frames` | `$frame_stats` | Frame times from each Activity window's `FrameMetrics`, summarized once a minute per screen. After 10 screens, additional screens share `other`. Frames whose metrics Android drops are excluded. The listener runs only on sampled installs. |
 | `network` | `$network_stats` | OkHttp call times until response headers arrive or the call throws, summarized once a minute by endpoint and method. After 50 pairs, additional pairs share `other`. |
-| `hangs` | `$hang` | A foreground watchdog records the delay when the main thread responds again, at most once every 10 seconds. Set `hangs = false` to disable the watchdog. |
+| `hangs` | `$hang` | A foreground watchdog records the delay when the main thread responds again, at most once every 10 seconds. Set `hangs = false` to disable both `$hang` and hang errors. |
 
 `DuckpanelOptions.hangThresholdMs` defaults to 500 ms, with a minimum of
-250 ms. The duration is a lower bound accurate to about 100 ms. Only
-the number is reported. Hang stacks, ANRs and exit records will come later.
+250 ms. The duration is a lower bound accurate to about 100 ms. With error
+capture on, a freeze reaching `hangErrorMs` can also send a
+[`Hang` error](#hang-errors) with the main thread's stack.
 
 ### Screens
 
@@ -194,15 +195,182 @@ handled and fatal flags, and environment. Debuggable apps default to
 or `release` to label a build. Use `beforeSend` to redact a report or
 return `null` to discard it.
 
+The error's message is sent as it is. To remove anything private from it, edit `$error_message` in `beforeSend`.
+
+Native crash, hang error, ANR and exit reports on Android require `captureErrors = true` (default `false`).
+Only exception reports can include screenshots or logs. Native crashes,
+hangs, ANRs and exit reports never include either.
+
 Set `optOutByDefault = true` to wait for consent when no choice is saved.
 `analytics.optOut()` persists the choice, clears queued work and stops
 event and error collection, including manual reports. Check the saved
 choice with `hasOptedOut()` and resume with `optIn()`.
 
+Opting out removes the native handler and deletes saved crash, hang and
+run records from the project's private storage. Opting in reinstalls the
+handler when enabled. Reset clears these records and starts an empty
+native record for this run.
+
+## Native crashes
+
+Native crashes are **untested on device**. On API 24 and later, the AAR's
+`libduckpanel.so` installs an async-signal-safe C handler for `SIGSEGV`,
+`SIGBUS`, `SIGFPE`, `SIGILL`, `SIGABRT`, `SIGTRAP` and `SIGSYS` on any
+thread. It writes a record at the crash. On the next launch, Duckpanel
+saves the report before deleting the record and sends `native` frames
+and `$modules` with available ELF build IDs. Frames and modules use
+library names without paths.
+
+| ABI | Stack captured |
+| --- | --- |
+| `arm64-v8a` | Full frame-pointer stack |
+| `armeabi-v7a` | Full frame-pointer stack in ARM mode. In Thumb code, only the crashing program counter and link register. |
+| `x86`, `x86_64` | Only the crashing program counter |
+
+The crashed run's screen, session, app version, release and newest whole
+breadcrumbs share about 12 KiB. Missing or invalid context gives an empty
+`$trail`. If `distinct_id` changes before relaunch, the report uses the
+current ID.
+
+Duckpanel installs a 64 KiB alternate signal stack (`sigaltstack`) only on
+the thread that initializes the SDK. A stack overflow on another thread
+without an alternate stack can leave only Android's record. The same
+applies to crashes before initialization or when the library can't load.
+On API 30 and later, Duckpanel can report a matching `CRASH_NATIVE`
+[exit record](#anrs-and-exit-records). Earlier versions miss these deaths.
+
+If another SDK installs a handler later, it receives Duckpanel's handler
+as the previous one. Duckpanel runs only if that SDK calls through.
+On close, Duckpanel restores the previous handlers where its own are
+still installed and leaves replacements in place.
+
+## Hang errors
+
+Hang errors are **untested on device**. In `DuckpanelOptions`,
+`hangErrorMs` follows `hangThresholdMs` and defaults to 2,000 ms. Set it
+to zero or less to disable hang errors. A positive value below the
+effective `hangThresholdMs` is raised to that threshold with the warning
+`duckpanel: hangErrorMs clamped to <n>`. Setting `performance.hangs = false`
+disables both the `$hang` duration and hang errors.
+
+With error capture on, when the watchdog sees a main-thread freeze last
+at least `hangErrorMs`, it saves the main thread's stack. On recovery it
+sends a `Hang` error with mechanism `hang`, `handled = false` and
+`fatal = false`. If the process dies during the freeze, Duckpanel reports
+a fatal `Hang` on the next launch unless a crash or exit record takes
+precedence. A freeze just over the threshold that ends before the next
+100 ms watchdog check sends only the `$hang` duration.
+
+While a debugger is connected, the watchdog takes no stack and sends
+neither report. Duckpanel marks the run if it sees a debugger at startup
+or on any watchdog check. On the next launch it neither reads nor sends
+that run's saved hang or exit record.
+
+## ANRs and exit records
+
+ANRs, out-of-memory kills (OOM) and exit records are **untested on device**.
+The emulator can't confirm OOM reporting. On Android 11 (API 30) and
+later, with error capture on, Duckpanel checks `ApplicationExitInfo`
+only for the previous run's process ID and process name, at or after
+that run's start.
+
+- An application not responding (ANR) report includes the main thread's
+  stack from the system trace at any process importance.
+- A low-memory kill counts as OOM only if the process was visible or more
+  important at death. Background low-memory kills are normal on Android.
+- `CRASH` and `CRASH_NATIVE` produce exit reports only when Duckpanel
+  didn't mark a crash of its own.
+- `EXCESSIVE_RESOURCE_USAGE` and `INITIALIZATION_FAILURE` also produce
+  exit reports. For all four exit reasons, `$mechanism` is `exit` and
+  `$error_type` is the Android reason name.
+- Duckpanel ignores `REASON_SIGNALED` and all other reasons, including
+  self exits, user requests or stops, permission changes, dependency
+  deaths, package updates, freezer kills and unknown reasons.
+
+`$error_message` uses the record's description or, if absent, the reason
+name. Each death produces at most one report. A captured crash takes
+precedence over an exit record, which takes precedence over a saved hang.
+Below Android 11, only the watchdog can report a freeze. There are no
+ANR, OOM or exit records.
+
+## Readable native crashes
+
+To see function names for your own libraries, apply the Gradle plugin in
+the app module alongside `com.android.application`. Without the Android
+application plugin it warns once and does nothing.
+
+```kotlin
+plugins {
+    id("com.android.application")
+    id("io.duckpanel.android") version "0.1.0"
+}
+```
+
+By default the plugin runs only for the `release` build type, after
+`assemble<Variant>` or `bundle<Variant>`. To select other build types,
+use `duckpanel { buildTypes = setOf("release", "staging") }`. Disable it
+with `duckpanel { uploadSymbols = false }` or the environment variable
+`DUCKPANEL_UPLOAD_SYMBOLS=false`.
+
+Set `DUCKPANEL_UPLOAD_TOKEN` in the build environment. The plugin reads
+the token only from there at execution time and never prints it, even
+with `--info` or `--debug`. Without a token it reads no symbol files,
+continues the build and prints one line.
+
+```text
+duckpanel: no DUCKPANEL_UPLOAD_TOKEN, symbol files not uploaded
+```
+
+The upload URL comes from `duckpanel { url = "..." }`, then
+`DUCKPANEL_URL`, then `https://ingest.duckpanel.io`. The plugin reads
+the variant's merged, unstripped native libraries. With none, it prints
+one line and sends nothing. Files must start with the ELF signature and
+contain `.symtab`, `.debug_info` or `.zdebug_info`. The plugin explains
+why it skips stripped files and skips files over 2 GiB.
+
+It checks SHA-256 fingerprints before streaming missing files with gzip
+compression and respects `Retry-After`. Upload failures warn and never
+fail the build. The plugin supports Gradle's configuration cache.
+
+Alternatively, use the Node CLI, `duckpanel symbols upload <path…>`.
+The server shows system libraries by library and offset without function
+names. This release doesn't upload R8 mapping files.
+
+## Native code in your app
+
+Even apps with no native code of their own gain `lib/<abi>/libduckpanel.so`
+in the APK. An App Bundle delivers one ABI per device. Installs are limited
+to the four ABIs below. There is no `riscv64` build.
+
+| ABI | Stripped library (bytes) |
+| --- | ---: |
+| `arm64-v8a` | 17,600 |
+| `armeabi-v7a` | 11,496 |
+| `x86` | 13,756 |
+| `x86_64` | 15,168 |
+
+The release AAR grew from 47,325 to 121,852 bytes and the core JAR from
+130,660 to 156,291 bytes. The prebuilt libraries are aligned for 16 KB
+pages. Apps need no NDK, CMake, manifest change or extra permission.
+Without an NDK, an Android Gradle plugin warning about being unable to
+strip the library is harmless because it's already stripped.
+
+To ship without native code from Duckpanel, add this inside `android`
+in the app module's `build.gradle.kts`.
+
+```kotlin
+packaging { jniLibs { excludes += "**/libduckpanel.so" } }
+```
+
+With error capture enabled, Duckpanel then warns once with
+`duckpanel: native crash capture unavailable`. Java crashes, hangs,
+ANRs and exit records still work.
+
 ## Development
 
 The included build supplies the Android library and core from source.
-Use JDK 21 and Android SDK platform 37. With this checkout beside your app
+Use JDK 21, Android SDK platform 37, NDK 27.1.12297006 and CMake 3.22.1
+to build the AAR. With this checkout beside your app
 as `duckpanel-kotlin`, add the following to the app's `settings.gradle.kts`.
 Enable Google and Maven Central in the app's dependency repositories.
 
@@ -213,3 +381,11 @@ includeBuild("../duckpanel-kotlin") {
     }
 }
 ```
+
+`./scripts/check.sh` includes the Gradle plugin tests. The offline Android
+TestKit test skips when `ANDROID_HOME` is unset.
+
+Run `scripts/native-test.sh` separately with one connected arm64 device
+or emulator. It builds and runs the device test, prints PASS or FAIL for
+each case and exits nonzero on failure. Without a device it prints
+`no device; skipped` and exits successfully.

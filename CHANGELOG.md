@@ -2,15 +2,20 @@
 
 ## Unreleased
 
+- **Notable: the Android library now contains a small native library**. Stripped sizes are 17,600 bytes for arm64-v8a, 11,496 for armeabi-v7a, 13,756 for x86 and 15,168 for x86_64. Use `packaging { jniLibs { excludes += "**/libduckpanel.so" } }` inside `android` to omit it and lose only native crash capture.
+- With `captureErrors = true`, Android API 24 and later can record native crashes with a signal handler and report them on the next launch. Reports include native frames (full frame-pointer stack on arm64), modules, ELF build IDs and the newest breadcrumbs that fit in about 12 KiB of context. Native crashes are untested on device.
+- With error capture on, a freeze reaching `hangErrorMs` (default 2,000 ms) can report a `Hang` error with the main thread's stack on recovery or a fatal `Hang` on the next launch if the process dies. Set `performance.hangs = false` to disable both hang errors and `$hang`. Hang errors are untested on device.
+- With error capture on, Android 11 and later reports ANRs, low-memory kills of visible or more important processes, crashes missed by the handlers, excessive resource usage and initialization failures. A captured crash takes precedence over an exit record, which takes precedence over a saved hang. ANRs, OOM and exit records are untested on device.
+- The `io.duckpanel.android` Gradle plugin uploads unstripped native symbols after release builds and supports the configuration cache. Upload failures never fail the build. Disable uploads with `duckpanel { uploadSymbols = false }` or `DUCKPANEL_UPLOAD_SYMBOLS=false`.
 - Android can now attach masked screenshots and app process logs to exception reports. Both are off by default. Crash attachments are saved for the next launch and uploaded only when the server requests them.
 - Android's crash handler no longer reports an uncaught CancellationException; it still passes it to the previous handler.
-- Android now names screens automatically from Activities and measures `$app_start`, `$screen_load`, `$frame_stats` and `$hang` (duration only). Set `hangThresholdMs` to adjust the threshold.
+- Android now names screens automatically from Activities and measures `$app_start`, `$screen_load`, `$frame_stats` and `$hang`. Set `hangThresholdMs` to adjust the threshold.
 - Add `DuckpanelInterceptor` to OkHttp clients for `$network_stats`. Use `networkName` to rename endpoints or exclude calls.
 - Measure custom timings with `time` and `timeEnd`.
 - Set the current screen with `screen`. Error reports now include `$mechanism` and, when available, `$screen_name`.
 - `track` now refuses `$timing`, `$app_start`, `$screen_load`, `$web_vitals`, `$hang`, `$frame_stats` and `$network_stats` alongside `$error`.
 - Members marked `@DuckpanelInternal` are not part of the supported API.
-- Added `performance`, `performanceSampleRate`, `hangThresholdMs`, `networkName`, `attachScreenshot`, `attachLogs`, `attachOn`, `noScreenshotOn`, `mask` and `beforeAttachment` before `logger` in `DuckpanelOptions`. Recompile Kotlin code built against 0.1.0 because the generated constructor and `copy` signatures changed.
+- Added `performance`, `performanceSampleRate`, `hangThresholdMs`, `hangErrorMs`, `networkName`, `attachScreenshot`, `attachLogs`, `attachOn`, `noScreenshotOn`, `mask` and `beforeAttachment` before `logger` in `DuckpanelOptions`. Recompile Kotlin code built against 0.1.0 because the generated constructor and `copy` signatures changed.
 
 ## 0.1.0 (2026-12-21)
 
