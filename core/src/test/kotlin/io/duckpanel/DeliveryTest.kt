@@ -385,6 +385,92 @@ class DeliveryTest {
         }
     }
 
+    private val crashFiles get() = dir.resolve("attachments").toFile()
+    private val crashOptions get() = options().copy(attachScreenshot = true)
+
+    @Test fun crashSavedBeforeSourceAndRecursiveCrashSkipsCapture() {
+        val client = camera()
+        var saved = false
+        shot = Screenshot("image/png") {
+            saved = dir.resolve("state.json").toFile().readText().contains("first crash")
+            now += 2000
+            if (masks.size == 1) client.captureCrash(Exception("second crash"))
+            ByteArray(42)
+        }
+        client.captureCrash(Exception("first crash"))
+        assertTrue(saved)
+        assertEquals(1, masks.size)
+        assertEquals(2, reports(client).size)
+        assertEquals(2, crashFiles.list()!!.size)
+    }
+
+    @Test fun crashSurvivesThrowingVetoAndSource() {
+        var veto = true
+        val client = camera(crashOptions.copy(beforeAttachment = { if (veto) error("veto") else true }))
+        shot = Screenshot("image/png") { error("source") }
+        client.captureCrash(Exception("one"))
+        veto = false
+        now += 2000
+        client.captureCrash(Exception("two"))
+        assertEquals(2, reports(client).size)
+        assertTrue(crashFiles.list().isNullOrEmpty())
+    }
+
+    // Restore the state as it was at process death, before closing drains the test client.
+    private fun crash(edit: DeliveryQueue.() -> Unit = {}) {
+        val client = camera()
+        client.captureCrash(Exception("crash"))
+        val storage = Storage("a&b", crashOptions)
+        val queue = storage.read()
+        assertEquals(2, crashFiles.list()!!.size)
+        assertEquals(null, reports(client).single().listing())
+        storage.save(queue.apply(edit))
+    }
+
+    @Test fun crashRecoveryUploadsStoredBytes() {
+        crash()
+        uploads()
+        val client = start(crashOptions)
+        val put = puts.poll(5, SECONDS)!!
+        assertEquals("image/png", put.first)
+        assertContentEquals(ByteArray(42), put.second)
+        client.close().join()
+        assertTrue(crashFiles.list()!!.isEmpty())
+    }
+
+    @Test fun crashRecoveryRebuildsSavedBatch() {
+        crash { build(1) }
+        val listing = reports(start(crashOptions)).single().listing()!!
+        assertEquals("42", listing["bytes"]!!.jsonPrimitive.content)
+        assertEquals(JsonPrimitive("screenshot"), listing["kind"])
+        assertTrue(crashFiles.list()!!.isEmpty())
+    }
+
+    @Test fun crashRecoveryDropsDisabledAndStrayFiles() {
+        crash()
+        crashFiles.resolve("stray.tmp").writeText("unfinished")
+        assertEquals(null, reports(start()).single().listing())
+        assertTrue(crashFiles.list()!!.isEmpty())
+    }
+
+    @Test fun crashRecoveryDropsExpired() {
+        crash()
+        val file = crashFiles.listFiles()!!.single { it.extension == "json" }
+        val data = Json.parseToJsonElement(file.readText()).jsonObject
+        file.writeText(JsonObject(data + ("captured_at" to JsonPrimitive(0))).toString())
+        assertEquals(null, reports(start(crashOptions)).single().listing())
+        assertTrue(crashFiles.list()!!.isEmpty())
+    }
+
+    @Test fun crashRecoveryDropsMissingReportAndOptedOut() {
+        for (out in listOf(false, true)) {
+            crash { if (out) choice = true else discard() }
+            start(crashOptions).close().join()
+            assertTrue(bodies.isEmpty())
+            assertTrue(crashFiles.list()!!.isEmpty())
+        }
+    }
+
     @Test fun uploadsOnlyRequestedScreenshot() {
         uploads()
         val both = answer

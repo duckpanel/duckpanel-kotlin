@@ -13,6 +13,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.atomic.AtomicBoolean
 
 // A distinct instance preserves the non-null public default through data-class copies
 // while allowing platform bindings to distinguish an explicit "production" literal.
@@ -241,11 +242,12 @@ class DuckpanelClient internal constructor(
             } finally {
                 inSample.complete(false)
             }
+            if (!optedOut) queue.trim(cap)
+            runCatching { attachments.recover(storage.attachmentDirectory, queue, optedOut) }.getOrElse { Unit }
             if (optedOut) {
                 queue.discard()
                 save()
             } else {
-                queue.trim(cap)
                 if (queue.events.isNotEmpty()) {
                     drain()
                 } else {
@@ -295,6 +297,34 @@ class DuckpanelClient internal constructor(
     /** Platform crash handlers call this before delegating. Waits for local persistence only. */
     fun captureFatal(throwable: Throwable) = capture(throwable, null, true)
 
+    private val crashing = AtomicBoolean()
+
+    @DuckpanelInternal
+    @JvmSynthetic
+    fun captureCrash(throwable: Throwable) {
+        runCatching { capture(throwable, null, true, crash = true) }.getOrElse { Unit }
+    }
+
+    private fun captureCrashItems(
+        event: JsonObject,
+        plan: List<AttachmentInfo>,
+        held: List<HeldAttachment>,
+        time: Long,
+    ) {
+        if (!crashing.compareAndSet(false, true)) return
+        try {
+            val items = mutableListOf<HeldAttachment>()
+            for (info in plan) {
+                if (!fitsAttachments(held + items, 0)) break
+                val item = attachments.capture(info, time) ?: continue
+                if (fitsAttachments(held + items, item.bytes.size)) items.add(item)
+            }
+            if (items.isNotEmpty()) saveCrash(storage.attachmentDirectory, event, items)
+        } finally {
+            crashing.set(false)
+        }
+    }
+
     internal val attachments = Attachments(options)
 
     // Worker-owned. Removing a pending write also invalidates its caller's capture result.
@@ -311,6 +341,7 @@ class DuckpanelClient internal constructor(
         throwable: Throwable?,
         context: JsonObject?,
         fatal: Boolean,
+        crash: Boolean = false,
     ) {
         if (Thread.currentThread() === workerThread) return
         val time = System.currentTimeMillis()
@@ -332,15 +363,24 @@ class DuckpanelClient internal constructor(
                 }
                 val registered = queue.registered
 
-                fun finish(props: JsonObject) {
+                fun finish(props: JsonObject): JsonObject {
                     errors.record("\$error", JsonObject(emptyMap()), time)
-                    append("\$error", time, props, defaultTtl?.eventDays(time))
+                    return append("\$error", time, props, defaultTtl?.eventDays(time))
+                }
+                if (crash) {
+                    val event = finish(fitted)
+                    val plan = attachments.plan(fitted, currentScreen, now)
+                    if (plan.isNotEmpty()) {
+                        val held = attachments.held.values.toList()
+                        pending = { captureCrashItems(event, plan, held, time) }
+                    }
+                    return@change
                 }
                 val plan = attachments.plan(fitted, currentScreen, now)
                 if (plan.isEmpty()) {
                     finish(fitted)
                 } else {
-                    val saveBare = { finish(fitted) }
+                    val saveBare: () -> Unit = { finish(fitted) }
                     pendingReports.add(saveBare)
                     pending = {
                         val items = plan.mapNotNull { attachments.capture(it, time) }
@@ -666,7 +706,7 @@ class DuckpanelClient internal constructor(
         time: Long,
         merged: JsonObject,
         days: Int?,
-    ) {
+    ): JsonObject {
         val item = wireEvent(event, time, queue.distinct, merged, days)
         queue.events.add(item)
         val dropped = queue.dropped
@@ -678,7 +718,7 @@ class DuckpanelClient internal constructor(
             if (!sending) {
                 save()
                 pump()
-                return
+                return item
             }
         }
         if (!appended || event == "\$error") {
@@ -686,6 +726,7 @@ class DuckpanelClient internal constructor(
         } else if (snapshot == null) {
             snapshot = worker.schedule({ save() }, 100, MILLISECONDS)
         }
+        return item
     }
 
     fun register(props: JsonObject) =

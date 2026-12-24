@@ -87,8 +87,13 @@ private fun cappedLines(lines: List<String>): MutableList<String> {
     return result
 }
 
+internal fun fitsAttachments(
+    items: Collection<HeldAttachment>,
+    size: Int,
+) = items.size < 10 && items.sumOf { it.bytes.size } + size <= 5242880
+
 internal class Attachments(
-    private val options: DuckpanelOptions,
+    val options: DuckpanelOptions,
 ) {
     val held = mutableMapOf<String, HeldAttachment>()
     private var lastShot = Double.NEGATIVE_INFINITY
@@ -135,7 +140,7 @@ internal class Attachments(
     fun canHold(
         size: Int,
         pending: Collection<HeldAttachment> = emptyList(),
-    ) = held.size + pending.size < 10 && held.values.sumOf { it.bytes.size } + pending.sumOf { it.bytes.size } + size <= 5242880
+    ) = fitsAttachments(held.values + pending, size)
 
     fun plan(
         report: JsonObject,
@@ -192,23 +197,28 @@ internal class Attachments(
         registered: JsonObject,
     ): JsonObject? {
         val added = mutableMapOf<String, HeldAttachment>()
-        val entries =
-            items.mapNotNull { item ->
-                if (!canHold(item.bytes.size, added.values)) {
-                    return@mapNotNull null
-                }
-                val id = UUID.randomUUID().toString()
-                added[id] = item
-                buildJsonObject {
-                    put("id", id)
-                    put("kind", item.kind)
-                    put("bytes", item.bytes.size)
-                }
-            }
-        if (entries.isEmpty()) return null
-        val listed = JsonObject(report + ("\$attachments" to JsonArray(entries)))
+        for (item in items) {
+            if (canHold(item.bytes.size, added.values)) added[UUID.randomUUID().toString()] = item
+        }
+        if (added.isEmpty()) return null
+        val listed = listedReport(report, added)
         val fitted = fitReport(listed, automatic, registered) ?: return null
         held.putAll(added)
         return fitted
     }
+}
+
+internal fun listedReport(
+    report: JsonObject,
+    added: Map<String, HeldAttachment>,
+): JsonObject {
+    val entries =
+        added.map { (id, item) ->
+            buildJsonObject {
+                put("id", id)
+                put("kind", item.kind)
+                put("bytes", item.bytes.size)
+            }
+        }
+    return JsonObject(report + ("\$attachments" to JsonArray(entries)))
 }

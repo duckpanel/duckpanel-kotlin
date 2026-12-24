@@ -125,6 +125,7 @@ internal class Storage(
         }
     }
     private val cap = options.maxQueuedEvents.coerceIn(100, 100000)
+    val attachmentDirectory get() = directory.resolve("attachments")
     private val file get() = directory.resolve("state.json")
 
     private val journal get() = directory.resolve("events.jsonl")
