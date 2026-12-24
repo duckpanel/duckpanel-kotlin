@@ -333,9 +333,9 @@ duckpanel: no DUCKPANEL_UPLOAD_TOKEN, symbol files not uploaded
 The upload URL comes from `duckpanel { url = "..." }`, then
 `DUCKPANEL_URL`, then `https://ingest.duckpanel.io`. The plugin reads
 the variant's merged, unstripped native libraries. With none, it prints
-one line and sends no native libraries. Files must start with the ELF signature and
-contain `.symtab`, `.debug_info` or `.zdebug_info`. The plugin explains
-why it skips stripped files and skips files over 2 GiB.
+one line and sends no native libraries. Files must start with the ELF
+signature and contain `.symtab`, `.debug_info` or `.zdebug_info`. The
+plugin explains why it skips stripped files and skips files over 2 GiB.
 
 The plugin uploads unstripped libraries for every ABI the build produces.
 It skips the published AAR's `libduckpanel.so` and reports that it's already
@@ -363,8 +363,9 @@ disables both uploads. The mapping file holds your real class and
 method names. It goes only to the Duckpanel server you upload to.
 
 The plugin checks the fingerprint first and prints
-`duckpanel: mapping.txt uploaded` or `duckpanel: mapping.txt already there`
-with the file's status. Upload failures never fail the build.
+`duckpanel: mapping.txt uploaded` or
+`duckpanel: mapping.txt already there (<state>)`. Upload failures never
+fail the build.
 
 Matching needs no configuration. R8 writes a `# pg_map_id:` line in the
 mapping file's header. By default it sets every class's source file name
@@ -380,7 +381,7 @@ default `proguard-rules.pro` has both lines commented out. Leave
 
 Until the build's mapping is uploaded, reports show R8's short names and
 the file `r8-map-id-…`. Once it is uploaded, that build's earlier reports
-are mapped as well. The mapping also translates R8's line numbers.
+are mapped as well.
 
 ## Native code in your app
 
