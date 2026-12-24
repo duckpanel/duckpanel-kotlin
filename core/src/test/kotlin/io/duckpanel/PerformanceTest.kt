@@ -206,6 +206,18 @@ class PerformanceTest {
         )
     }
 
+    @Test fun screenListenerSkipsScreensWhileOptedOut() {
+        val calls = mutableListOf<String>()
+        batch { client ->
+            client.onScreen { calls += it }
+            client.optOut().join()
+            client.screen("A")
+            client.optIn().join()
+            client.screen("B")
+            assertEquals(listOf("B"), calls)
+        }
+    }
+
     @Test fun screenListenerRunsSynchronouslyAndCanBeRemoved() {
         val calls = mutableListOf<Pair<String, Thread>>()
         batch { client ->

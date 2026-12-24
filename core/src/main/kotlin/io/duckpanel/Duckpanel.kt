@@ -124,6 +124,8 @@ class DuckpanelClient internal constructor(
     private val monotonicClock: () -> Double,
 ) {
     @Volatile private var screenListener: ((String) -> Unit)? = null
+
+    @Volatile private var screenOptedOut = options.optOutByDefault
     private val screenLoads = ArrayDeque<Double>()
     private val hangThreshold = options.hangThresholdMs.coerceAtLeast(250)
     private var lastHang = Double.NEGATIVE_INFINITY
@@ -228,6 +230,7 @@ class DuckpanelClient internal constructor(
                         options.warn("duckpanel: cannot read state, starting empty")
                         DeliveryQueue()
                     }
+                screenOptedOut = optedOut
                 inSample.complete(queue.sample < rate)
             } finally {
                 inSample.complete(false)
@@ -351,7 +354,9 @@ class DuckpanelClient internal constructor(
                 currentScreen = screen
                 if (!optedOut) errors.screen(screen, time)
             }
-        if (name.isNotEmpty()) screenListener?.let { listener -> runCatching { listener(name) }.getOrElse { Unit } }
+        if (!screenOptedOut && name.isNotEmpty()) {
+            screenListener?.let { listener -> runCatching { listener(name) }.getOrElse { Unit } }
+        }
         return saved
     }
 
@@ -694,6 +699,7 @@ class DuckpanelClient internal constructor(
             timers.clear()
             endWindow(discard = true)
             queue.choice = true
+            screenOptedOut = optedOut
             wake?.cancel(false)
             queue.discard()
             save()
@@ -704,6 +710,7 @@ class DuckpanelClient internal constructor(
         change {
             errors.clear()
             queue.choice = false
+            screenOptedOut = optedOut
             save()
             notifyConsent()
         }
