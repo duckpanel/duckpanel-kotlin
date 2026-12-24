@@ -14,11 +14,15 @@ import android.os.Looper
 import android.view.PixelCopy
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.TranslateAnimation
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.compose.ui.platform.AndroidComposeView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
 import org.junit.After
@@ -208,6 +212,61 @@ class ScreenshotsTest {
     }
 
     @Test
+    fun rejectsUndrawnChanges() {
+        val text = TextView(app).apply { text = "Private" }
+        val group = LinearLayout(app).apply { addView(text) }
+        assertNull(source.bitmap(true))
+        show(group)
+        val main = shadowOf(Looper.getMainLooper())
+        assertNotNull(source.bitmap(true))
+        for (hidden in listOf(View.INVISIBLE, View.GONE)) {
+            text.visibility = hidden
+            assertNull(source.bitmap(true))
+            main.idle()
+            assertNotNull(source.bitmap(true))
+            text.visibility = View.VISIBLE
+            main.idle()
+        }
+        group.removeView(text)
+        assertNull(source.bitmap(true))
+        main.idle()
+        assertNotNull(source.bitmap(true))
+    }
+
+    @Test
+    fun rejectsRunningAnimation() {
+        val text = TextView(app)
+        assertNull(source.bitmap(true))
+        show(text)
+        text.animation =
+            TranslateAnimation(0f, 120f, 0f, 0f).apply {
+                duration = 5000
+                startNow()
+            }
+        assertFalse(text.animation.hasEnded())
+        assertNull(source.bitmap(true))
+    }
+
+    class ConsentActivity :
+        Activity(),
+        LifecycleOwner {
+        override val lifecycle = LifecycleRegistry(this)
+    }
+
+    @Test
+    fun initWithAlreadyResumedOwner() {
+        val activity = Robolectric.buildActivity(ConsentActivity::class.java).setup().get()
+        activity.lifecycle.currentState = Lifecycle.State.RESUMED
+        shadowOf(Looper.getMainLooper()).idle()
+        val client = Duckpanel.init(activity, "test-key", DuckpanelOptions(attachScreenshot = true))
+        try {
+            assertNotNull(app.sources.single().bitmap(true))
+        } finally {
+            client.close().get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test
     fun noCaptureEvenInsideUnmaskedGroup() {
         val child = View(app)
         val group = LinearLayout(app).apply { addView(child) }
@@ -218,8 +277,11 @@ class ScreenshotsTest {
         assertNull(source.bitmap(true))
         assertNull(source.bitmap(false))
         child.visibility = View.INVISIBLE
+        assertNull(source.bitmap(false))
+        shadowOf(Looper.getMainLooper()).idle()
         assertNotNull(source.bitmap(true))
         child.visibility = View.VISIBLE
+        shadowOf(Looper.getMainLooper()).idle()
         child.setTag(R.id.duckpanel_no_capture, "false")
         assertNotNull(source.bitmap(true))
     }

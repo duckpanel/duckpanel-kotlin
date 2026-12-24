@@ -16,6 +16,7 @@ import android.view.Display
 import android.view.View
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import io.duckpanel.DuckpanelClient
 import io.duckpanel.DuckpanelInternal
@@ -108,6 +109,12 @@ object Duckpanel {
         (context.applicationContext as? Application)?.let { app ->
             if (options.attachScreenshot && Build.VERSION.SDK_INT >= 26) {
                 val screenshots = Screenshots(app)
+                if (context is Activity && context is LifecycleOwner) {
+                    onMain {
+                        val state = runCatching { context.lifecycle.currentState }.getOrNull()
+                        if (state == Lifecycle.State.RESUMED) screenshots.onActivityResumed(context)
+                    }
+                }
                 client.attachmentSource(screenshots)
                 client.onClosed {
                     client.attachmentSource(null)

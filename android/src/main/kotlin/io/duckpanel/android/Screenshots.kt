@@ -113,6 +113,7 @@ internal class Screenshots(
         if (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) return null
         val root = window.peekDecorView() ?: return null
         if (root.width == 0 || root.height == 0) return null
+        if (root.isLayoutRequested || root.isDirty) return null
         val rectangles = mutableListOf<Rect>()
         if (!root.collect(mask, rectangles) || System.nanoTime() >= deadline) return null
         // Global visible rectangles are relative to the decor, which can pan with the keyboard.
@@ -154,6 +155,7 @@ internal class Screenshots(
         rectangles: MutableList<Rect>,
     ): Boolean {
         if (visibility != View.VISIBLE || alpha <= 0) return true
+        if (animation?.hasEnded() == false) return false
         if (marked(R.id.duckpanel_no_capture)) return false
         val checkMask = mask && !marked(R.id.duckpanel_unmask)
         val cover = checkMask && (marked(R.id.duckpanel_mask) || sensitive())
