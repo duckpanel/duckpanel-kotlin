@@ -295,7 +295,7 @@ class DuckpanelClient internal constructor(
     /** Platform crash handlers call this before delegating. Waits for local persistence only. */
     fun captureFatal(throwable: Throwable) = capture(throwable, null, true)
 
-    private val attachments = Attachments(options)
+    internal val attachments = Attachments(options)
 
     // Worker-owned. Removing a pending write also invalidates its caller's capture result.
     private val pendingReports = mutableSetOf<() -> Unit>()
@@ -669,7 +669,9 @@ class DuckpanelClient internal constructor(
     ) {
         val item = wireEvent(event, time, queue.distinct, merged, days)
         queue.events.add(item)
+        val dropped = queue.dropped
         queue.trim(cap)
+        if (queue.dropped != dropped) attachments.sweep(queue)
         val appended = runCatching { storage.append(queue, item) }.isSuccess
         if (queue.events.size >= threshold) {
             queue.build(threshold)
@@ -727,6 +729,7 @@ class DuckpanelClient internal constructor(
     fun reset() =
         change {
             pendingReports.clear()
+            clearUploads()
             queue.anonymous = UUID.randomUUID().toString()
             queue.distinct = queue.anonymous
             queue.registered = JsonObject(emptyMap())
@@ -738,6 +741,7 @@ class DuckpanelClient internal constructor(
     fun optOut() =
         change {
             pendingReports.clear()
+            clearUploads()
             errors.clear()
             timers.clear()
             endWindow(discard = true)
@@ -799,6 +803,7 @@ class DuckpanelClient internal constructor(
             screenListener = null
             worker.execute {
                 consentListener = null
+                clearUploads()
                 try {
                     pendingReports.forEach { it() }
                 } finally {
@@ -825,12 +830,53 @@ class DuckpanelClient internal constructor(
         pump()
     }
 
+    private var generation = 0L
+    private var uploading = false
+    private var uploadWake: ScheduledFuture<*>? = null
+
+    private fun clearUploads() {
+        generation++
+        uploadWake?.cancel(false)
+        attachments.held.clear()
+    }
+
+    private fun upload(now: Long) {
+        if (uploading || attachments.held.isEmpty()) return
+        uploadWake?.cancel(false)
+        val (id, item) =
+            attachments.held.entries
+                .filter { it.value.token != null }
+                .minByOrNull { it.value.due } ?: return
+        if (item.expired(now)) {
+            attachments.held.remove(id)
+            upload(now)
+            return
+        }
+        if (item.due > now) {
+            uploadWake = worker.schedule({ pump() }, item.due - now, MILLISECONDS)
+            return
+        }
+        val started = generation
+        uploading = true
+        item.attempts++
+        val complete: (Int) -> Unit = { status ->
+            submit {
+                uploading = false
+                if (generation == started && !item.retry(status, System.currentTimeMillis())) attachments.held.remove(id)
+                pump()
+            }
+        }
+        runCatching { transport.put(id, item, complete) }.onFailure { complete(0) }
+    }
+
     private fun pump() {
+        upload(System.currentTimeMillis())
         if (sending) return
         wake?.cancel(false)
         val now = System.currentTimeMillis()
         val batch = queue.batches.firstOrNull { it.due <= minOf(now, closingAt) }
         if (batch == null) {
+            if (uploading && closingAt == Long.MAX_VALUE) return
             val finished = waiters.toList()
             waiters.clear()
             finished.forEach { it.complete(Unit) }
@@ -846,15 +892,17 @@ class DuckpanelClient internal constructor(
         }
         if (snapshot != null) save()
         sending = true
-        val complete: (Int) -> Unit = { status ->
+        val complete: (Int, String) -> Unit = { status, body ->
             worker.execute {
                 sending = false
                 // Eviction can remove even the active batch while HTTP is outstanding.
                 if (batch in queue.batches) {
-                    if (status == 0 || status == 429 || status in 500..599) {
+                    if (retryable(status)) {
                         batch.retry()
                     } else {
+                        attachments.answer(batch, body)
                         queue.delivered(batch)
+                        attachments.sweep(queue)
                         save()
                     }
                 }
@@ -863,7 +911,7 @@ class DuckpanelClient internal constructor(
         }
         runCatching { transport.post(batch, complete) }.onFailure {
             options.warn("duckpanel: cannot send request")
-            complete(0)
+            complete(0, "")
         }
     }
 }

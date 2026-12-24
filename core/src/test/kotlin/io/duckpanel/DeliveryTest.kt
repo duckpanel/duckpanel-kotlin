@@ -354,6 +354,209 @@ class DeliveryTest {
         assertTrue(!attachments.canHold(2))
     }
 
+    @Volatile private var answer: () -> String = { "" }
+    private val puts = LinkedBlockingQueue<Pair<String, ByteArray>>()
+
+    private fun uploads(status: () -> Int = { 200 }) {
+        answer = {
+            val props =
+                batch()["events"]!!
+                    .jsonArray
+                    .first()
+                    .jsonObject["props"]!!
+                    .jsonObject
+            props["\$attachments"]!!.jsonArray.joinToString(prefix = """{"attachments":[""", postfix = "]}") {
+                val id = it.jsonObject["id"]!!.jsonPrimitive.content
+                """{"id":"$id","token":"t-$id"}"""
+            }
+        }
+        server.createContext("/v1/attachments/") { exchange ->
+            exchange.use {
+                val id = it.requestURI.path.substringAfterLast('/')
+                check(it.requestMethod == "PUT" && it.requestURI.toString() == "/v1/attachments/$id?key=a%26b")
+                val headers = it.requestHeaders
+                check(headers.getFirst("Authorization") == "Bearer t-$id")
+                check(headers.getFirst("Content-Encoding") == null)
+                val bytes = it.requestBody.readBytes()
+                check(headers.getFirst("Content-Length") == bytes.size.toString())
+                puts.add(headers.getFirst("Content-Type") to bytes)
+                it.sendResponseHeaders(status(), -1)
+            }
+        }
+    }
+
+    @Test fun uploadsOnlyRequestedScreenshot() {
+        uploads()
+        val both = answer
+        answer = { both().substringBefore("},") + "}]}" }
+        val client = camera(options().copy(attachScreenshot = true, attachLogs = true))
+        client.captureFatal(Exception())
+        client.flush().get(10, SECONDS)
+        client.close().join()
+        assertEquals(1, puts.size)
+        assertEquals("image/png", puts.single().first)
+        assertContentEquals(ByteArray(42), puts.single().second)
+    }
+
+    @Test fun missingMalformedOrUnsafeAnswerAndDroppedBatchDeleteHeld() {
+        uploads()
+        val valid = answer
+        val client = camera(options().copy(attachLogs = true))
+        for (body in listOf("{}", "invalid", """{"attachments":{}}""", "control", "empty", "drop")) {
+            answer = {
+                val json = valid()
+                when (body) {
+                    "control" -> json.replace("t-", "t\\n")
+                    "empty" -> json.replace(Regex("t-[a-f0-9-]+"), "")
+                    "drop" -> json
+                    else -> body
+                }
+            }
+            respond = { if (body == "drop") 400 else 200 }
+            client.captureFatal(Exception(body))
+            assertEquals(1, client.attachments.held.size)
+            client.flush().get(10, SECONDS)
+            assertTrue(client.attachments.held.isEmpty())
+        }
+        client.close().join()
+        assertTrue(puts.isEmpty())
+    }
+
+    @Test fun serialUploadsFinishOnConflictAndBadRequest() {
+        val release = CountDownLatch(1)
+        val first = CountDownLatch(1)
+        uploads {
+            if (puts.size == 1) {
+                first.countDown()
+                release.await(10, SECONDS)
+                409
+            } else {
+                400
+            }
+        }
+        val client = camera(options().copy(attachScreenshot = true, attachLogs = true))
+        client.captureFatal(Exception())
+        val log =
+            client.attachments.held.values
+                .last()
+                .bytes
+        val flushed = client.flush()
+        assertTrue(first.await(5, SECONDS))
+        client.hasOptedOut().join()
+        assertEquals(
+            1,
+            client.attachments.held.values
+                .sumOf { it.attempts },
+        )
+        release.countDown()
+        flushed.get(10, SECONDS)
+        assertTrue(client.attachments.held.isEmpty())
+        assertEquals(listOf("image/png", "text/plain"), puts.map { it.first })
+        assertContentEquals(log, puts.last().second)
+        client.close().join()
+    }
+
+    @Test fun retryDelayAndLimits() {
+        val item = HeldAttachment("log", "text/plain", byteArrayOf(), 0)
+        for (attempt in 1..4) {
+            item.attempts = attempt
+            assertTrue(item.retry(listOf(0, 503, 429, 500)[attempt - 1], 12345))
+            val scale = 1L shl (attempt - 1)
+            assertTrue(item.due - 12345 in 800 * scale..1200 * scale)
+        }
+        item.attempts = 5
+        assertTrue(!item.retry(503, 12345))
+        item.attempts = 1
+        assertTrue(!item.retry(503, 86400001))
+    }
+
+    @Test fun retriesOnceThenSucceeds() {
+        val second = CountDownLatch(1)
+        uploads {
+            if (puts.size == 1) {
+                503
+            } else {
+                second.countDown()
+                200
+            }
+        }
+        val client = camera()
+        client.captureFatal(Exception())
+        client.flush().get(10, SECONDS)
+        assertTrue(second.await(5, SECONDS))
+        client.flush().get(10, SECONDS)
+        assertTrue(client.attachments.held.isEmpty())
+        assertEquals(2, puts.size)
+        client.close().join()
+    }
+
+    @Test fun fiveFailuresDeleteUpload() {
+        val fifth = CountDownLatch(5)
+        uploads {
+            fifth.countDown()
+            503
+        }
+        val client = camera()
+        client.captureFatal(Exception())
+        client.flush()
+        assertTrue(fifth.await(30, SECONDS))
+        client.flush().get(10, SECONDS)
+        assertTrue(client.attachments.held.isEmpty())
+        assertEquals(5, puts.size)
+        client.close().join()
+    }
+
+    @Test fun expiredAttachmentIsDeletedBeforePut() {
+        uploads()
+        val client = camera()
+        client.captureFatal(Exception())
+        val held = client.attachments.held
+        held[held.keys.single()] = HeldAttachment("log", "text/plain", byteArrayOf(), 0)
+        client.flush().get(10, SECONDS)
+        assertTrue(held.isEmpty())
+        assertTrue(puts.isEmpty())
+        client.close().join()
+    }
+
+    @Test fun evictedReportReleasesBytes() {
+        val client = camera(options().copy(attachScreenshot = true, maxQueuedEvents = 100, flushAt = 500))
+        client.captureFatal(Exception())
+        assertEquals(1, client.attachments.held.size)
+        repeat(100) { client.track("event").join() }
+        assertTrue(client.attachments.held.isEmpty())
+        client.close().join()
+    }
+
+    @Test fun optOutCancelsUploads() = cancelUploads { it.optOut().join() }
+
+    @Test fun resetCancelsUploads() = cancelUploads { it.reset().join() }
+
+    @Test fun closeDoesNotWaitForUpload() = cancelUploads { it.close().get(5, SECONDS) }
+
+    private fun cancelUploads(cancel: (DuckpanelClient) -> Unit) {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        uploads {
+            started.countDown()
+            release.await(10, SECONDS)
+            503
+        }
+        val client = camera(options().copy(attachScreenshot = true, attachLogs = true))
+        client.captureFatal(Exception())
+        val first =
+            client.attachments.held.values
+                .first()
+        val flushed = client.flush()
+        assertTrue(started.await(5, SECONDS))
+        cancel(client)
+        assertTrue(client.attachments.held.isEmpty())
+        release.countDown()
+        flushed.get(10, SECONDS)
+        assertEquals(0L, first.due)
+        assertEquals(1, puts.size)
+        client.close().join()
+    }
+
     @TempDir lateinit var dir: Path
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val bodies = LinkedBlockingQueue<ByteArray>()
@@ -368,7 +571,9 @@ class DeliveryTest {
             exchange.use {
                 check(it.requestMethod == "POST" && it.requestURI.rawQuery == "key=a%26b")
                 bodies.add(it.requestBody.readBytes())
-                it.sendResponseHeaders(respond(), -1)
+                val body = answer().encodeToByteArray()
+                it.sendResponseHeaders(respond(), if (body.isEmpty()) -1 else body.size.toLong())
+                if (body.isNotEmpty()) it.responseBody.write(body)
             }
         }
         server.start()

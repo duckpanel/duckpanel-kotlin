@@ -2,6 +2,7 @@
 
 package io.duckpanel
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -44,7 +45,18 @@ internal class HeldAttachment(
     var attempts: Int = 0,
     var due: Long = 0,
     var token: String? = null,
-)
+) {
+    fun expired(now: Long) = now - capturedAt >= 86400000L
+
+    fun retry(
+        status: Int,
+        now: Long,
+    ): Boolean {
+        if (!retryable(status) || attempts >= 5 || expired(now)) return false
+        due = minOf(retryDue(attempts - 1, now), capturedAt + 86400000L)
+        return true
+    }
+}
 
 private fun String.matchesGlob(pattern: String): Boolean {
     val parts = pattern.split('*')
@@ -82,6 +94,43 @@ internal class Attachments(
     private var lastShot = Double.NEGATIVE_INFINITY
 
     @Volatile var source: AttachmentSource? = null
+
+    private fun ids(event: JsonObject): List<String> {
+        val props = event["props"] as? JsonObject ?: return emptyList()
+        val entries = props["\$attachments"] as? JsonArray ?: return emptyList()
+        return entries.mapNotNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.content }
+    }
+
+    private fun ids(batch: Batch) = (batch.body["events"] as JsonArray).flatMap { if (it is JsonObject) ids(it) else emptyList() }
+
+    fun sweep(queue: DeliveryQueue) {
+        if (held.isEmpty()) return
+        val live = queue.events.flatMapTo(mutableSetOf()) { ids(it) }
+        queue.batches.flatMapTo(live) { ids(it) }
+        held.entries.removeAll { it.value.token == null && it.key !in live }
+    }
+
+    fun answer(
+        batch: Batch,
+        body: String,
+    ) {
+        if (held.isEmpty()) return
+        val entries = runCatching { (Json.parseToJsonElement(body) as? JsonObject)?.get("attachments") as? JsonArray }.getOrNull()
+        val requested = mutableMapOf<String, String>()
+        entries?.forEach {
+            val entry = it as? JsonObject ?: return@forEach
+            val id = entry["id"] as? JsonPrimitive ?: return@forEach
+            val token = entry["token"] as? JsonPrimitive ?: return@forEach
+            if (id.isString && token.isString && token.content.isNotEmpty() && token.content.none { c -> c.isISOControl() }) {
+                requested[id.content] = token.content
+            }
+        }
+        for (id in ids(batch)) {
+            val item = held[id] ?: continue
+            item.token = requested[id]
+            if (item.token == null) held.remove(id)
+        }
+    }
 
     fun canHold(
         size: Int,

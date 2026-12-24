@@ -41,9 +41,8 @@ internal class Batch(
     }
 
     fun retry() {
-        val base = minOf(300000L, 1000L shl attempts)
+        due = retryDue(attempts)
         attempts = minOf(9, attempts + 1)
-        due = System.currentTimeMillis() + (base * Random.nextDouble(0.8, 1.2)).toLong()
     }
 }
 
@@ -185,30 +184,76 @@ internal class Transport(
 ) {
     fun post(
         batch: Batch,
-        complete: (Int) -> Unit,
+        complete: (Int, String) -> Unit,
     ) {
         kotlin.concurrent.thread(isDaemon = true, name = "duckpanel-http") {
-            complete(runCatching { send(batch) }.getOrDefault(0))
+            val result = runCatching { send("batch", batch.bytes, "application/json", null) }.getOrDefault(0 to "")
+            complete(result.first, result.second)
         }
     }
 
-    private fun send(batch: Batch): Int {
+    fun put(
+        id: String,
+        item: HeldAttachment,
+        complete: (Int) -> Unit,
+    ) {
+        val token = checkNotNull(item.token)
+        kotlin.concurrent.thread(isDaemon = true, name = "duckpanel-http") {
+            complete(runCatching { send("attachments/$id", item.bytes, item.type, token).first }.getOrDefault(0))
+        }
+    }
+
+    private fun send(
+        path: String,
+        bytes: ByteArray,
+        type: String,
+        token: String?,
+    ): Pair<Int, String> {
         val query = URLEncoder.encode(key, "UTF-8").replace("+", "%20")
-        val url = URI.create("${checkNotNull(options.endpoint)}/v1/batch?key=$query").toURL()
+        val url = URI.create("${checkNotNull(options.endpoint)}/v1/$path?key=$query").toURL()
         val connection = url.openConnection() as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = options.requestTimeout.toInt()
             connection.readTimeout = options.requestTimeout.toInt()
-            connection.requestMethod = "POST"
+            connection.requestMethod = if (token == null) "POST" else "PUT"
             connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.setRequestProperty("Content-Encoding", "gzip")
-            connection.setFixedLengthStreamingMode(batch.bytes.size)
-            connection.outputStream.use { it.write(batch.bytes) }
-            return connection.responseCode.takeIf { it > 0 } ?: 0
+            connection.setRequestProperty("Content-Type", type)
+            if (token == null) {
+                connection.setRequestProperty("Content-Encoding", "gzip")
+            } else {
+                connection.setRequestProperty("Authorization", "Bearer $token")
+            }
+            connection.setFixedLengthStreamingMode(bytes.size)
+            connection.outputStream.use { it.write(bytes) }
+            val status = connection.responseCode.coerceAtLeast(0)
+            if (token != null || status !in 200..299) return status to ""
+            val body =
+                runCatching {
+                    connection.inputStream.use { input ->
+                        val buffer = ByteArray(65536)
+                        var size = 0
+                        while (size < buffer.size) {
+                            val count = input.read(buffer, size, buffer.size - size)
+                            if (count < 0) break
+                            size += count
+                        }
+                        buffer.decodeToString(endIndex = size, throwOnInvalidSequence = true)
+                    }
+                }.getOrDefault("")
+            return status to body
         } finally {
             connection.disconnect()
         }
     }
 }
+
+internal fun retryDue(
+    attempt: Int,
+    now: Long = System.currentTimeMillis(),
+): Long {
+    val base = minOf(300000L, 1000L shl attempt)
+    return now + (base * Random.nextDouble(0.8, 1.2)).toLong()
+}
+
+internal fun retryable(status: Int) = status == 0 || status == 429 || status in 500..599
