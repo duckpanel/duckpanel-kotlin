@@ -56,6 +56,8 @@ fun main() {
                     add("frames")
                     add("network")
                     add("hangs")
+                    add("screenshot")
+                    add("masking")
                 },
             )
             put(

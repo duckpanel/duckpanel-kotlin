@@ -13,10 +13,12 @@ import android.os.Looper
 import android.os.Process
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.View
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import io.duckpanel.DuckpanelClient
+import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
@@ -24,6 +26,33 @@ import kotlin.math.roundToInt
 
 object Duckpanel {
     const val DEFAULT_ENDPOINT = io.duckpanel.Duckpanel.DEFAULT_ENDPOINT
+
+    @JvmStatic
+    @JvmOverloads
+    fun noCapture(
+        view: View,
+        on: Boolean = true,
+    ) {
+        view.setTag(R.id.duckpanel_no_capture, on)
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun mask(
+        view: View,
+        on: Boolean = true,
+    ) {
+        view.setTag(R.id.duckpanel_mask, on)
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun unmask(
+        view: View,
+        on: Boolean = true,
+    ) {
+        view.setTag(R.id.duckpanel_unmask, on)
+    }
 
     @JvmStatic
     fun init(
@@ -34,6 +63,7 @@ object Duckpanel {
 
     private var active: io.duckpanel.Duckpanel? = null
 
+    @OptIn(DuckpanelInternal::class)
     @Synchronized
     internal fun init(
         context: Context,
@@ -76,6 +106,14 @@ object Duckpanel {
             }
         active = sdk
         (context.applicationContext as? Application)?.let { app ->
+            if (options.attachScreenshot && Build.VERSION.SDK_INT >= 26) {
+                val screenshots = Screenshots(app)
+                client.attachmentSource(screenshots)
+                client.onClosed {
+                    client.attachmentSource(null)
+                    screenshots.close()
+                }
+            }
             val coldCandidate =
                 options.performance.appStart &&
                     context !is Activity &&

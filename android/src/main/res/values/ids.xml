@@ -1,0 +1,5 @@
+<resources>
+    <item name="duckpanel_no_capture" type="id" />
+    <item name="duckpanel_mask" type="id" />
+    <item name="duckpanel_unmask" type="id" />
+</resources>
