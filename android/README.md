@@ -333,7 +333,7 @@ duckpanel: no DUCKPANEL_UPLOAD_TOKEN, symbol files not uploaded
 The upload URL comes from `duckpanel { url = "..." }`, then
 `DUCKPANEL_URL`, then `https://ingest.duckpanel.io`. The plugin reads
 the variant's merged, unstripped native libraries. With none, it prints
-one line and sends nothing. Files must start with the ELF signature and
+one line and sends no native libraries. Files must start with the ELF signature and
 contain `.symtab`, `.debug_info` or `.zdebug_info`. The plugin explains
 why it skips stripped files and skips files over 2 GiB.
 
@@ -348,7 +348,39 @@ fail the build. The plugin supports Gradle's configuration cache.
 
 Alternatively, use the Node CLI, `duckpanel symbols upload <path…>`.
 The server shows system libraries by library and offset without function
-names. This release doesn't upload R8 mapping files.
+names.
+
+## Obfuscated builds (R8)
+
+For selected build types with `isMinifyEnabled = true`, the same Gradle
+plugin task also uploads the variant's R8 mapping file (`mapping.txt`)
+after `assemble<Variant>` or `bundle<Variant>`. With minification off,
+it sends no mapping file.
+
+The task uses the same `DUCKPANEL_UPLOAD_TOKEN` and upload URL.
+Either `uploadSymbols = false` or `DUCKPANEL_UPLOAD_SYMBOLS=false`
+disables both uploads. The mapping file holds your real class and
+method names. It goes only to the Duckpanel server you upload to.
+
+The plugin checks the fingerprint first and prints
+`duckpanel: mapping.txt uploaded` or `duckpanel: mapping.txt already there`
+with the file's status. Upload failures never fail the build.
+
+Matching needs no configuration. R8 writes a `# pg_map_id:` line in the
+mapping file's header. By default it sets every class's source file name
+to `r8-map-id-<that id>`. The SDK sends that name as it is, so each frame
+identifies its build's mapping. Without a `# pg_map_id:` line, the plugin
+skips the file and prints `duckpanel: mapping.txt skipped (no pg_map_id)`.
+
+Using `-keepattributes SourceFile` together with
+`-renamesourcefileattribute` breaks matching, whether you pass
+`SourceFile` or no argument. Either rule alone is fine. Android Studio's
+default `proguard-rules.pro` has both lines commented out. Leave
+`-renamesourcefileattribute` commented out.
+
+Until the build's mapping is uploaded, reports show R8's short names and
+the file `r8-map-id-…`. Once it is uploaded, that build's earlier reports
+are mapped as well. The mapping also translates R8's line numbers.
 
 ## Native code in your app
 
