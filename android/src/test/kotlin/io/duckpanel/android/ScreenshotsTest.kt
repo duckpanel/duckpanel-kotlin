@@ -14,6 +14,7 @@ import android.os.Looper
 import android.view.PixelCopy
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.Transformation
 import android.view.animation.TranslateAnimation
 import android.widget.EditText
 import android.widget.ImageView
@@ -347,6 +348,23 @@ class ScreenshotsTest {
                 startNow()
             }
         assertFalse(text.animation.hasEnded())
+        assertNull(source.bitmap(true))
+    }
+
+    @Test
+    fun rejectsFinishedAnimationWithFillAfter() {
+        val text = TextView(app)
+        assertNull(source.bitmap(true))
+        show(text)
+        assertNotNull(source.bitmap(true))
+        text.animation =
+            TranslateAnimation(0f, 120f, 0f, 0f).apply {
+                duration = 100
+                fillAfter = true
+            }
+        text.animation.startTime = 0
+        text.animation.getTransformation(100, Transformation())
+        assertTrue(text.animation.hasEnded())
         assertNull(source.bitmap(true))
     }
 

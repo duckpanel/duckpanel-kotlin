@@ -1,1 +1,2 @@
 -dontwarn okhttp3.**
+-keepnames class androidx.compose.ui.platform.AndroidComposeView

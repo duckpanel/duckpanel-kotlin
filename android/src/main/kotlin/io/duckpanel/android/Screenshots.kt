@@ -192,7 +192,7 @@ internal class Screenshots(
         rectangles: MutableList<Rect>,
     ): Boolean {
         if (visibility != View.VISIBLE || alpha <= 0) return true
-        if (animation?.hasEnded() == false) return false
+        if (animation?.let { !it.hasEnded() || it.fillAfter } == true) return false
         if (marked(R.id.duckpanel_no_capture)) return false
         val checkMask = mask && !marked(R.id.duckpanel_unmask)
         val cover = checkMask && (marked(R.id.duckpanel_mask) || sensitive())
