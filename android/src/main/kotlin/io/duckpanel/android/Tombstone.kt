@@ -16,6 +16,9 @@ internal class Tombstone(
     val frames: JsonArray,
     val modules: JsonArray,
 ) {
+    // D2: an abort's own message says more than "Abort".
+    fun message(fallback: String) = abortMessage?.takeIf { signal == 6 && it.isNotBlank() } ?: fallback
+
     private class Frame(
         val relPc: Long,
         val pc: Long,

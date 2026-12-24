@@ -60,8 +60,10 @@ class LaunchTest {
         override val pid: Int = 42,
         val native: Boolean = true,
         val exit: ExitRecord? = null,
+        val system: NativeCrash? = null,
     ) : Platform {
         val exits = mutableListOf<Pair<Int, Long>>()
+        val systems = mutableListOf<Pair<Int, Long>>()
         val reads = mutableListOf<Int>()
         val contexts = mutableListOf<String>()
         var done: Int? = null
@@ -86,10 +88,20 @@ class LaunchTest {
             return exit
         }
 
+        override fun systemCrash(
+            previousPid: Int,
+            previousStart: Long,
+        ): NativeCrash? {
+            systems.add(previousPid to previousStart)
+            return system
+        }
+
         override fun crashContext(json: String) {
             contexts.add(json)
         }
     }
+
+    private val systemCrash = NativeCrash("SIGSEGV", "Invalid memory access", 321, crash.frames, crash.modules, JsonObject(emptyMap()))
 
     private fun start(
         fake: Fake = Fake(),
@@ -104,6 +116,7 @@ class LaunchTest {
         val fake = Fake(43)
         start(fake).close().join()
         assertTrue(fake.exits.isEmpty())
+        assertTrue(fake.systems.isEmpty())
         assertEquals(listOf(42), fake.reads)
         assertEquals(42, fake.done)
         val event = fake.saved!!.single().jsonObject
@@ -139,9 +152,10 @@ class LaunchTest {
     @Test fun disabledOrOptedOut() {
         start().close().join()
         for (config in listOf(options.copy(captureErrors = false), options.copy(optOutByDefault = true))) {
-            val fake = Fake()
+            val fake = Fake(native = false, system = systemCrash)
             start(fake, config).close().join()
             assertTrue(fake.exits.isEmpty())
+            assertTrue(fake.systems.isEmpty())
             assertTrue(fake.reads.isEmpty())
             assertTrue(fake.saved!!.isEmpty())
             assertEquals(42, fake.done)
@@ -269,6 +283,7 @@ class LaunchTest {
                 )
             start(fake, config).close().join()
             val (pid, time) = fake.exits.single()
+            assertEquals(fake.exits, fake.systems)
             assertEquals(run["pid"], JsonPrimitive(pid))
             assertEquals(run["start"], JsonPrimitive(time))
             val event = fake.saved!!.single().jsonObject
@@ -296,6 +311,7 @@ class LaunchTest {
             val fake = Fake(native = false)
             start(fake).close().join()
             assertEquals(if (mark == """{"v":1,"pid":42}""") 0 else 1, fake.exits.size)
+            assertEquals(fake.exits, fake.systems)
             assertTrue(fake.saved!!.isEmpty())
             assertFalse(dir.resolve("crash-mark").exists())
         }
@@ -349,6 +365,7 @@ class LaunchTest {
         val saved = read("hang.json")
         val fake = Fake(native = false)
         start(fake).close().join()
+        assertEquals(1, fake.systems.size)
         val event = fake.saved!!.single().jsonObject
         assertEquals(saved.getValue("time"), event["time"])
         val props = event.getValue("props").jsonObject
@@ -370,9 +387,10 @@ class LaunchTest {
         client.hangStack(stack)
         client.markDebugged()
         client.close().join()
-        val fake = Fake(native = false)
+        val fake = Fake(native = false, system = systemCrash)
         start(fake).close().join()
         assertTrue(fake.exits.isEmpty())
+        assertTrue(fake.systems.isEmpty())
         assertTrue(fake.saved!!.isEmpty())
         assertFalse(dir.resolve("hang.json").exists())
     }
@@ -393,5 +411,50 @@ class LaunchTest {
             assertTrue(events().none { it["event"] == JsonPrimitive("\$error") })
             client.close().join()
         }
+    }
+
+    @Test fun systemCrashWinsOverExitAndHang() {
+        start().also { it.hangStack(stack) }.close().join()
+        val run = read("run.json")
+        val fake = Fake(43, native = false, exit = ExitRecord("exit", "CRASH_NATIVE", "crash", 125), system = systemCrash)
+        start(fake).close().join()
+        val (pid, time) = fake.systems.single()
+        assertEquals(run["pid"], JsonPrimitive(pid))
+        assertEquals(run["start"], JsonPrimitive(time))
+        assertTrue(fake.exits.isEmpty())
+        assertEquals(42, fake.done)
+        val event = fake.saved!!.single().jsonObject
+        assertEquals(JsonPrimitive("\$error"), event["event"])
+        assertEquals(JsonPrimitive(321), event["time"])
+        val props = event.getValue("props").jsonObject
+        assertEquals(JsonPrimitive("SIGSEGV"), props["\$error_type"])
+        assertEquals(JsonPrimitive("Invalid memory access"), props["\$error_message"])
+        assertEquals(JsonPrimitive("signal"), props["\$mechanism"])
+        assertEquals(JsonPrimitive(true), props["\$fatal"])
+        assertEquals(crash.frames, props["\$frames"])
+        assertEquals(crash.modules, props["\$modules"])
+        assertEquals(JsonPrimitive("new"), props["\$release"])
+        assertFalse(dir.resolve("hang.json").exists())
+    }
+
+    @Test fun systemCrashThatThrowsFallsBackToExit() {
+        start().close().join()
+        val inner = Fake(43, native = false, exit = ExitRecord("exit", "CRASH_NATIVE", "crash", 125))
+        val fake =
+            object : Platform by inner {
+                override fun systemCrash(
+                    previousPid: Int,
+                    previousStart: Long,
+                ): NativeCrash = error("unavailable")
+            }
+        Duckpanel()
+            .init("key", options, emptyMap(), "production", fake)
+            .also { it.hasOptedOut().join() }
+            .close()
+            .join()
+        assertEquals(42, inner.exits.single().first)
+        val event = inner.saved!!.single().jsonObject
+        assertEquals(JsonPrimitive("CRASH_NATIVE"), event.getValue("props").jsonObject["\$error_type"])
+        assertEquals(JsonPrimitive("exit"), event.getValue("props").jsonObject["\$mechanism"])
     }
 }

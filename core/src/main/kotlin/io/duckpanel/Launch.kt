@@ -49,6 +49,12 @@ interface Platform {
         previousStart: Long,
     ): ExitRecord?
 
+    // A native crash the system recorded when ours is missing (Android 12+); null elsewhere.
+    @JvmSynthetic fun systemCrash(
+        previousPid: Int,
+        previousStart: Long,
+    ): NativeCrash? = null
+
     @JvmSynthetic fun finished(previousPid: Int)
 
     @JvmSynthetic fun crashContext(json: String)
@@ -178,10 +184,13 @@ internal class Launch(
             if (optedOut) clear() else begin()
             if (previous == null) return
             if (!optedOut && capture) {
-                val crash = runCatching { platform.nativeCrash(previous.pid) }.getOrNull()
+                val ours = runCatching { platform.nativeCrash(previous.pid) }.getOrNull()
+                val unexplained = ours == null && !previous.debugger && !marked(previous.pid)
+                val system = if (unexplained) runCatching { platform.systemCrash(previous.pid, previous.start) }.getOrNull() else null
+                val crash = ours ?: system
                 if (crash != null) {
                     if (!send(crash)) return
-                } else if (!previous.debugger && !marked(previous.pid)) {
+                } else if (unexplained) {
                     val exit = runCatching { platform.exitRecord(previous.pid, previous.start) }.getOrNull()
                     if (exit != null) {
                         sendExit(exit)

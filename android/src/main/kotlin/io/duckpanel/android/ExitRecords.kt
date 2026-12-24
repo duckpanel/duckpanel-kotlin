@@ -31,8 +31,11 @@ internal class ExitRecords(
         }.getOrNull()
     }
 
-    // The tombstone of the newest native crash of `pid` (API 31+); null when missing or over 8 MiB.
-    fun nativeTrace(pid: Int): ByteArray? {
+    // The time and tombstone of the newest native crash of `pid` at or after `start` (API 31+); null when missing or over 8 MiB.
+    fun nativeTrace(
+        pid: Int,
+        start: Long = Long.MIN_VALUE,
+    ): Pair<Long, ByteArray>? {
         if (Build.VERSION.SDK_INT < 31 || sdk < 31) return null
         return runCatching {
             val process = Application.getProcessName()
@@ -40,9 +43,9 @@ internal class ExitRecords(
                 context
                     .getSystemService(ActivityManager::class.java)
                     .getHistoricalProcessExitReasons(null, 0, 16)
-                    .filter { it.pid == pid && it.processName == process && it.reason == Info.REASON_CRASH_NATIVE }
-                    .maxByOrNull { it.timestamp }
-            info?.traceInputStream?.use { stream ->
+                    .filter { it.pid == pid && it.processName == process && it.reason == Info.REASON_CRASH_NATIVE && it.timestamp >= start }
+                    .maxByOrNull { it.timestamp } ?: return null
+            info.traceInputStream?.use { stream ->
                 val limit = 8 * 1024 * 1024
                 val out = ByteArrayOutputStream()
                 val chunk = ByteArray(64 * 1024)
@@ -51,7 +54,7 @@ internal class ExitRecords(
                     if (count < 0) break
                     out.write(chunk, 0, count)
                 }
-                out.takeIf { it.size() <= limit }?.toByteArray()
+                out.takeIf { it.size() <= limit }?.let { info.timestamp to it.toByteArray() }
             }
         }.getOrNull()
     }

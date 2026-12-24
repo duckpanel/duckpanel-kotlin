@@ -24,6 +24,7 @@ import io.duckpanel.AttachmentSource
 import io.duckpanel.DuckpanelClient
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
@@ -240,13 +241,26 @@ private class AndroidPlatform(
         val crash = record.crash
         // Android's own record (API 31+) has the deeper stack; it is used only when it is the same death as ours.
         return runCatching {
-            val trace = ExitRecords(context).nativeTrace(previousPid) ?: return crash
+            val (_, trace) = ExitRecords(context).nativeTrace(previousPid) ?: return crash
             val system = Tombstone.read(trace, sourceDir, nativeLibraryDir) ?: return crash
             if (system.pid != previousPid || system.tid != record.tid || system.signal != record.signal) return crash
-            val message = system.abortMessage?.takeIf { system.signal == 6 && it.isNotBlank() } ?: crash.message
-            io.duckpanel.NativeCrash(crash.type, message, crash.time, system.frames, system.modules, crash.context)
+            io.duckpanel.NativeCrash(crash.type, system.message(crash.message), crash.time, system.frames, system.modules, crash.context)
         }.getOrDefault(crash)
     }
+
+    // Our handler left no record (it did not run, or the library is excluded): Android's record alone, in the new run's context.
+    override fun systemCrash(
+        previousPid: Int,
+        previousStart: Long,
+    ): io.duckpanel.NativeCrash? =
+        runCatching {
+            val (time, trace) = ExitRecords(context).nativeTrace(previousPid, previousStart) ?: return null
+            val info = context.applicationInfo
+            val system = Tombstone.read(trace, info.sourceDir.orEmpty(), info.nativeLibraryDir.orEmpty()) ?: return null
+            if (system.pid != previousPid) return null
+            val (type, message) = signalError(system.signal, system.code) ?: return null
+            io.duckpanel.NativeCrash(type, system.message(message), time, system.frames, system.modules, JsonObject(emptyMap()))
+        }.getOrNull()
 
     private fun install() {
         val handler = native ?: return

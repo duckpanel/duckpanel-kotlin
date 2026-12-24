@@ -61,12 +61,13 @@ class SystemCrashTest {
         pid: Int,
         reason: Int = Info.REASON_CRASH_NATIVE,
         trace: InputStream? = null,
+        time: Long = System.currentTimeMillis(),
     ) {
         val builder =
             ApplicationExitInfoBuilder
                 .newBuilder()
                 .setPid(pid)
-                .setTimestamp(System.currentTimeMillis())
+                .setTimestamp(time)
                 .setProcessName(Application.getProcessName())
                 .setReason(reason)
         if (trace != null) builder.setTraceInputStream(trace)
@@ -91,6 +92,8 @@ class SystemCrashTest {
         tid: Int = pid,
         signal: Int = 11,
         options: DuckpanelOptions.() -> DuckpanelOptions = { this },
+        ours: (String) -> String? = { it },
+        native: (((String) -> Unit) -> NativeCrashes)? = null,
         exits: () -> Unit,
     ): List<JsonObject> {
         ShadowProcess.setPid(pid)
@@ -105,7 +108,11 @@ class SystemCrashTest {
         server.start()
         try {
             val options = DuckpanelOptions("http://127.0.0.1:" + server.address.port, captureErrors = true).options()
-            Duckpanel.init(app, "key", options).close().join()
+            if (native == null) {
+                Duckpanel.init(app, "key", options).close().join()
+            } else {
+                Duckpanel.init(app, "key", options, nativeFactory = native, sessionClock = System::currentTimeMillis).close().join()
+            }
             exits()
             val storage =
                 app.filesDir
@@ -113,7 +120,7 @@ class SystemCrashTest {
                     .single { it.name == "run.json" }
                     .parentFile!!
             val previous = File(storage.resolve("native").apply { mkdirs() }, "$pid.crash")
-            previous.writeText(record(pid, tid, signal))
+            ours(record(pid, tid, signal))?.let(previous::writeText)
             bodies.clear()
             ShadowProcess.setPid(pid + 1)
             Duckpanel.init(app, "key", options).close().join()
@@ -260,6 +267,97 @@ class SystemCrashTest {
                 }
             }
         assertEquals(emptyList<JsonObject>(), replay(options = { copy(captureErrors = false) }) { add(6182, trace = watched) })
+        assertFalse(read)
+    }
+
+    // Without a record of ours (the handler did not run), Android's record alone gives the report, in the new run's context.
+    private fun assertAndroids(
+        props: List<JsonObject>,
+        time: Long,
+    ) {
+        val crash = props.single()
+        assertEquals("signal", crash.text("\$mechanism"))
+        assertEquals("SIGSEGV", crash.text("\$error_type"))
+        assertEquals("Invalid memory access", crash.text("\$error_message"))
+        assertEquals(listOf(JsonPrimitive(time)), times)
+        assertFalse("\$screen_name" in crash)
+        assertEquals(0, crash.getValue("\$trail").jsonArray.size)
+        val frames = crash.getValue("\$frames").jsonArray
+        assertEquals(28, frames.size)
+        assertEquals("crash_c", frames[0].jsonObject.text("function"))
+        assertEquals(
+            "libdemo.so",
+            crash
+                .getValue("\$modules")
+                .jsonArray[0]
+                .jsonObject
+                .text("name"),
+        )
+    }
+
+    private fun assertExit(props: List<JsonObject>) {
+        val crash = props.single()
+        assertEquals("exit", crash.text("\$mechanism"))
+        assertEquals("CRASH_NATIVE", crash.text("\$error_type"))
+        assertFalse("\$modules" in crash)
+    }
+
+    private val later = System.currentTimeMillis() + 60_000
+
+    @Test fun noRecordOfOursUsesAndroidsRecord() {
+        assertAndroids(replay(ours = { null }) { add(6182, trace = segfault.inputStream(), time = later) }, later)
+    }
+
+    @Test fun unreadableRecordOfOursUsesAndroidsRecord() {
+        assertAndroids(replay(ours = { "duckpanel-native 2\n" }) { add(6182, trace = segfault.inputStream(), time = later) }, later)
+    }
+
+    @Test fun excludedLibraryStillGetsAndroidsRecord() {
+        val excluded: ((String) -> Unit) -> NativeCrashes = { NativeCrashes(it, load = { error("excluded") }) }
+        assertAndroids(replay(ours = { null }, native = excluded) { add(6182, trace = segfault.inputStream(), time = later) }, later)
+    }
+
+    @Test fun noRecordOfOursAbortUsesItsMessage() {
+        val crash = replay(pid = 7422, ours = { null }) { add(7422, trace = abort.inputStream()) }.single()
+        assertEquals("signal", crash.text("\$mechanism"))
+        assertEquals("SIGABRT", crash.text("\$error_type"))
+        assertEquals("demo abort: invariant broken", crash.text("\$error_message"))
+        assertEquals(27, crash.getValue("\$frames").jsonArray.size)
+    }
+
+    @Test fun noRecordOfOursAndNoTraceSendsExit() {
+        assertExit(replay(ours = { null }) { add(6182) })
+    }
+
+    @Test fun noRecordOfOursAndGarbageTraceSendsExit() {
+        assertExit(replay(ours = { null }) { add(6182, trace = ByteArray(64) { -1 }.inputStream()) })
+    }
+
+    @Test fun noRecordOfOursAndAnotherPidInTheTombstoneSendsExit() {
+        assertExit(replay(pid = 6100, ours = { null }) { add(6100, trace = segfault.inputStream()) })
+    }
+
+    @Test fun recordBeforeTheRunStartedIsNotUsed() {
+        assertEquals(emptyList<JsonObject>(), replay(ours = { null }) { add(6182, trace = segfault.inputStream(), time = 1) })
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun api30WithoutRecordOfOursSendsExit() {
+        assertExit(replay(ours = { null }) { add(6182, trace = segfault.inputStream()) })
+    }
+
+    @Test fun captureOffWithoutRecordOfOursReadsAndSendsNothing() {
+        var read = false
+        val watched =
+            object : InputStream() {
+                override fun read(): Int {
+                    read = true
+                    return -1
+                }
+            }
+        val props = replay(options = { copy(captureErrors = false) }, ours = { null }) { add(6182, trace = watched) }
+        assertEquals(emptyList<JsonObject>(), props)
         assertFalse(read)
     }
 }

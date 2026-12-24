@@ -66,17 +66,7 @@ internal class NativeRecord(
             val code = field("code").toInt()
             require(field("fault").matches(Regex("0x[0-9a-f]{1,16}")))
             val time = field("time").toLong()
-            val (type, message) =
-                when (signal) {
-                    11 -> "SIGSEGV" to if (code == 2) "Permission denied" else "Invalid memory access"
-                    7 -> "SIGBUS" to "Bus error"
-                    8 -> "SIGFPE" to "Arithmetic exception"
-                    4 -> "SIGILL" to "Illegal instruction"
-                    6 -> "SIGABRT" to "Abort"
-                    5 -> "SIGTRAP" to "Trace or breakpoint trap"
-                    31 -> "SIGSYS" to "Bad system call"
-                    else -> return null
-                }
+            val (type, message) = signalError(signal, code) ?: return null
             val size = field("context").toInt()
             require(size in 0..12288)
             val json = ByteArray(size)
@@ -156,6 +146,22 @@ internal class NativeRecord(
         val signal: Int,
     )
 }
+
+// The error type and message of a fatal signal; null for a signal that is not reported as a native crash.
+internal fun signalError(
+    signal: Int,
+    code: Int,
+): Pair<String, String>? =
+    when (signal) {
+        11 -> "SIGSEGV" to if (code == 2) "Permission denied" else "Invalid memory access"
+        7 -> "SIGBUS" to "Bus error"
+        8 -> "SIGFPE" to "Arithmetic exception"
+        4 -> "SIGILL" to "Illegal instruction"
+        6 -> "SIGABRT" to "Abort"
+        5 -> "SIGTRAP" to "Trace or breakpoint trap"
+        31 -> "SIGSYS" to "Bad system call"
+        else -> null
+    }
 
 internal val runtimeLibraries = setOf("libduckpanel.so", "libc.so", "libart.so", "libandroid_runtime.so", "libc++_shared.so")
 private val elfMagic = byteArrayOf(127, 69, 76, 70)
