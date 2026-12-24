@@ -34,7 +34,7 @@ class NativeRecordTest {
         text: String,
         inode: Long = 9,
         bytes: (String, Long, Int) -> ByteArray = { _, _, _ -> byteArrayOf() },
-    ) = NativeRecord("/app/base.apk", "/libs", { inode }, bytes).read(file.apply { writeText(text) }, 42)
+    ) = NativeRecord("/app/base.apk", "/libs", { inode }, bytes).read(file.apply { writeText(text) }, 42)?.crash
 
     @Test fun modulesAndFrames() {
         val crash =
@@ -74,7 +74,7 @@ class NativeRecordTest {
         file.writeText(text.replace("/app/base.apk", apk.path))
         for (name in listOf("libapp.so", "libduckpanel.so")) {
             apk.writeBytes(ByteArray(0x8000) + elf(true, 62, "/internal/$name"))
-            val crash = reader.read(file, 42)!!
+            val crash = reader.read(file, 42)!!.crash
             assertEquals(Json.parseToJsonElement("""[{"name":"$name","base":"0x1000","arch":"x86_64"}]"""), crash.modules)
             assertEquals(name == "libapp.so", crash.frames.toString().contains("\"in_app\":true"))
         }

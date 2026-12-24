@@ -232,11 +232,20 @@ private class AndroidPlatform(
         val previous = directory.resolve("$previousPid.crash")
         clean(setOf(current, previous))
         val info = context.applicationInfo
-        return NativeRecord(
-            info.sourceDir.orEmpty(),
-            info.nativeLibraryDir.orEmpty(),
-            inode = { runCatching { Os.stat(it).st_ino }.getOrNull() },
-        ).read(previous, previousPid)
+        val sourceDir = info.sourceDir.orEmpty()
+        val nativeLibraryDir = info.nativeLibraryDir.orEmpty()
+        val record =
+            NativeRecord(sourceDir, nativeLibraryDir, inode = { runCatching { Os.stat(it).st_ino }.getOrNull() })
+                .read(previous, previousPid) ?: return null
+        val crash = record.crash
+        // Android's own record (API 31+) has the deeper stack; it is used only when it is the same death as ours.
+        return runCatching {
+            val trace = ExitRecords(context).nativeTrace(previousPid) ?: return crash
+            val system = Tombstone.read(trace, sourceDir, nativeLibraryDir) ?: return crash
+            if (system.pid != previousPid || system.tid != record.tid || system.signal != record.signal) return crash
+            val message = system.abortMessage?.takeIf { system.signal == 6 && it.isNotBlank() } ?: crash.message
+            io.duckpanel.NativeCrash(crash.type, message, crash.time, system.frames, system.modules, crash.context)
+        }.getOrDefault(crash)
     }
 
     private fun install() {

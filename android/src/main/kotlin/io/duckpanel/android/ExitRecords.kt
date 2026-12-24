@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.ExitRecord
+import java.io.ByteArrayOutputStream
 import android.app.ApplicationExitInfo as Info
 
 @OptIn(DuckpanelInternal::class)
@@ -27,6 +28,31 @@ internal class ExitRecords(
                 .filter { it.pid == pid && it.processName == process && it.timestamp >= start }
                 .maxByOrNull { it.timestamp }
                 ?.record()
+        }.getOrNull()
+    }
+
+    // The tombstone of the newest native crash of `pid` (API 31+); null when missing or over 8 MiB.
+    fun nativeTrace(pid: Int): ByteArray? {
+        if (Build.VERSION.SDK_INT < 31 || sdk < 31) return null
+        return runCatching {
+            val process = Application.getProcessName()
+            val info =
+                context
+                    .getSystemService(ActivityManager::class.java)
+                    .getHistoricalProcessExitReasons(null, 0, 16)
+                    .filter { it.pid == pid && it.processName == process && it.reason == Info.REASON_CRASH_NATIVE }
+                    .maxByOrNull { it.timestamp }
+            info?.traceInputStream?.use { stream ->
+                val limit = 8 * 1024 * 1024
+                val out = ByteArrayOutputStream()
+                val chunk = ByteArray(64 * 1024)
+                while (out.size() <= limit) {
+                    val count = stream.read(chunk, 0, minOf(chunk.size, limit + 1 - out.size()))
+                    if (count < 0) break
+                    out.write(chunk, 0, count)
+                }
+                out.takeIf { it.size() <= limit }?.toByteArray()
+            }
         }.getOrNull()
     }
 

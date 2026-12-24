@@ -36,7 +36,7 @@ internal class NativeRecord(
     fun read(
         file: File,
         previousPid: Int,
-    ): NativeCrash? =
+    ): Result? =
         runCatching {
             val length = file.length()
             if (length == 0L) return null
@@ -60,7 +60,8 @@ internal class NativeRecord(
 
             fun field(key: String): String = line()!!.also { require(it.startsWith("$key ")) }.substringAfter(' ')
             require(field("pid").toInt() == previousPid)
-            require(field("tid").toInt() > 0)
+            val tid = field("tid").toInt()
+            require(tid > 0)
             val signal = field("signal").toInt()
             val code = field("code").toInt()
             require(field("fault").matches(Regex("0x[0-9a-f]{1,16}")))
@@ -85,16 +86,16 @@ internal class NativeRecord(
                     .getOrDefault(JsonObject(emptyMap()))
             val frames = mutableListOf<JsonObject>()
             val modules = mutableListOf<JsonObject>()
-            val crash = NativeCrash(type, message, time, JsonArray(frames), JsonArray(modules), context)
-            if (line() != "") return crash
+            val record = Result(NativeCrash(type, message, time, JsonArray(frames), JsonArray(modules), context), tid, signal)
+            if (line() != "") return record
             val addresses = mutableListOf<Long>()
             while (true) {
-                val row = line() ?: return crash
+                val row = line() ?: return record
                 if (row == "frames-end") break
-                if (!row.startsWith("frame 0x") || addresses.size == 100) return crash
-                addresses.add(row.substring(8).toLongOrNull(16) ?: return crash)
+                if (!row.startsWith("frame 0x") || addresses.size == 100) return record
+                addresses.add(row.substring(8).toLongOrNull(16) ?: return record)
             }
-            if (line() != "maps") return crash
+            if (line() != "maps") return record
             val mappings = generateSequence(::line).takeWhile { !it.endsWith("maps-end") }.mapNotNull(::mapping).toList()
             val indices = mutableMapOf<Mapping, Pair<Int, Boolean>>()
             val headers = mutableMapOf<Mapping, Boolean>()
@@ -146,8 +147,14 @@ internal class NativeRecord(
                     },
                 )
             }
-            crash
+            record
         }.getOrNull()
+
+    class Result(
+        val crash: NativeCrash,
+        val tid: Int,
+        val signal: Int,
+    )
 }
 
 internal val runtimeLibraries = setOf("libduckpanel.so", "libc.so", "libart.so", "libandroid_runtime.so", "libc++_shared.so")
