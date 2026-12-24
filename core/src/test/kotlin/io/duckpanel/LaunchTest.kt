@@ -59,7 +59,9 @@ class LaunchTest {
     private inner class Fake(
         override val pid: Int = 42,
         val native: Boolean = true,
+        val exit: ExitRecord? = null,
     ) : Platform {
+        val exits = mutableListOf<Pair<Int, Long>>()
         val reads = mutableListOf<Int>()
         val contexts = mutableListOf<String>()
         var done: Int? = null
@@ -79,7 +81,10 @@ class LaunchTest {
         override fun exitRecord(
             previousPid: Int,
             previousStart: Long,
-        ): ExitRecord? = error("unexpected exit read")
+        ): ExitRecord? {
+            exits.add(previousPid to previousStart)
+            return exit
+        }
 
         override fun crashContext(json: String) {
             contexts.add(json)
@@ -98,6 +103,7 @@ class LaunchTest {
         assertEquals(JsonPrimitive(42), read("run.json")["pid"])
         val fake = Fake(43)
         start(fake).close().join()
+        assertTrue(fake.exits.isEmpty())
         assertEquals(listOf(42), fake.reads)
         assertEquals(42, fake.done)
         val event = fake.saved!!.single().jsonObject
@@ -135,6 +141,7 @@ class LaunchTest {
         for (config in listOf(options.copy(captureErrors = false), options.copy(optOutByDefault = true))) {
             val fake = Fake()
             start(fake, config).close().join()
+            assertTrue(fake.exits.isEmpty())
             assertTrue(fake.reads.isEmpty())
             assertTrue(fake.saved!!.isEmpty())
             assertEquals(42, fake.done)
@@ -158,6 +165,7 @@ class LaunchTest {
             files.forEach { dir.resolve(it).writeText(value) }
             val fake = Fake()
             start(fake).close().join()
+            assertTrue(fake.exits.isEmpty())
             assertTrue(fake.reads.isEmpty())
             assertEquals(JsonPrimitive(1), read("run.json")["v"])
             assertTrue(files.drop(1).none { dir.resolve(it).exists() })
@@ -207,6 +215,58 @@ class LaunchTest {
     private val stack = arrayOf(StackTraceElement("Ui", "waitForData", "Ui.kt", 12))
 
     private fun events() = read("state.json").getValue("events").jsonArray.map { it.jsonObject }
+
+    @Test fun exitWinsOverHang() {
+        val records =
+            listOf(
+                ExitRecord("anr", "ANR", "blocked", 123, stack = stack.toList()),
+                ExitRecord("oom", "OutOfMemory", "low", 124, probable = true),
+                ExitRecord("exit", "CRASH", "fault", 125),
+            )
+        start().also { it.hangStack(stack) }.close().join()
+        for ((index, record) in records.withIndex()) {
+            val run = read("run.json")
+            val fake = Fake(43 + index, native = false, exit = record)
+            var seen: JsonObject? = null
+            val config =
+                options.copy(
+                    performance = PerformanceOptions(hangs = index == 0),
+                    hangErrorMs = if (index == 0) 2000 else 0,
+                    beforeSend = { report -> report.also { seen = it } },
+                )
+            start(fake, config).close().join()
+            val (pid, time) = fake.exits.single()
+            assertEquals(run["pid"], JsonPrimitive(pid))
+            assertEquals(run["start"], JsonPrimitive(time))
+            val event = fake.saved!!.single().jsonObject
+            assertEquals(JsonPrimitive("\$error"), event["event"])
+            assertEquals(JsonPrimitive(record.time), event["time"])
+            val props = event.getValue("props").jsonObject
+            assertEquals(JsonPrimitive(record.type), props["\$error_type"])
+            assertEquals(JsonPrimitive(record.message), props["\$error_message"])
+            assertEquals(JsonPrimitive(record.reason), props["\$mechanism"])
+            assertEquals(JsonPrimitive(false), props["\$handled"])
+            assertEquals(JsonPrimitive(true), props["\$fatal"])
+            assertEquals(JsonArray(record.stack.map(::frame)), props["\$frames"])
+            val probable = JsonPrimitive(true).takeIf { record.probable }
+            assertEquals(probable, seen!!["\$probable"])
+            assertEquals(probable, props["\$probable"])
+            assertFalse("\$modules" in props || "\$attachments" in props)
+            assertFalse(dir.resolve("hang.json").exists())
+        }
+    }
+
+    @Test fun onlyMatchingCrashMarkSuppressesExitAndHang() {
+        start().also { it.hangStack(stack) }.close().join()
+        for (mark in listOf("""{"v":1,"pid":42}""", """{"v":1,"pid":41}""", "{", """{"v":0,"pid":42}""", """{"v":2,"pid":42}""")) {
+            dir.resolve("crash-mark").writeText(mark)
+            val fake = Fake(native = false)
+            start(fake).close().join()
+            assertEquals(if (mark == """{"v":1,"pid":42}""") 0 else 1, fake.exits.size)
+            assertTrue(fake.saved!!.isEmpty())
+            assertFalse(dir.resolve("crash-mark").exists())
+        }
+    }
 
     @Test fun recoveredHang() {
         val client = start()
@@ -279,6 +339,7 @@ class LaunchTest {
         client.close().join()
         val fake = Fake(native = false)
         start(fake).close().join()
+        assertTrue(fake.exits.isEmpty())
         assertTrue(fake.saved!!.isEmpty())
         assertFalse(dir.resolve("hang.json").exists())
     }

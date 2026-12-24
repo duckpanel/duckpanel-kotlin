@@ -116,6 +116,7 @@ internal class ErrorReports(
         context: JsonObject? = null,
         screen: String? = null,
         previous: JsonObject? = null,
+        probable: Boolean = false,
     ): JsonObject? {
         val report =
             buildJsonObject {
@@ -124,6 +125,7 @@ internal class ErrorReports(
                 put("\$handled", handled)
                 put("\$fatal", fatal)
                 put("\$mechanism", mechanism)
+                if (probable) put("\$probable", true)
                 put("\$frames", stack)
                 if (modules != null) put("\$modules", modules)
                 put("\$trail", JsonArray(previous?.objects("\$trail") ?: trail.toList()))

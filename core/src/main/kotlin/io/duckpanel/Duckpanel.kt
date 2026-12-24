@@ -282,6 +282,22 @@ class DuckpanelClient internal constructor(
         return saveReport(report, crash.time)
     }
 
+    private fun recoverExit(exit: ExitRecord) {
+        val report =
+            errors.report(
+                exit.type,
+                exit.message,
+                exit.reason,
+                false,
+                true,
+                JsonArray(exit.stack.take(100).map(::frame)),
+                null,
+                exit.time,
+                probable = exit.probable,
+            ) ?: return
+        saveReport(report, exit.time)
+    }
+
     private fun saveReport(
         report: JsonObject,
         time: Long,
@@ -316,7 +332,13 @@ class DuckpanelClient internal constructor(
             if (!optedOut) queue.trim(cap)
             runCatching { attachments.recover(storage.attachmentDirectory, queue, optedOut) }.getOrElse { Unit }
             runCatching {
-                launch?.recover(optedOut, options.captureErrors, if (hangErrorMs() != null) ::recoverHang else null, ::recoverCrash)
+                launch?.recover(
+                    optedOut,
+                    options.captureErrors,
+                    if (hangErrorMs() != null) ::recoverHang else null,
+                    ::recoverExit,
+                    ::recoverCrash,
+                )
             }.onFailure { options.warn("duckpanel: cannot recover previous run") }
             publishContext()
             if (optedOut) {

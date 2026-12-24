@@ -8,6 +8,7 @@ import io.duckpanel.AttachmentSource
 import io.duckpanel.Duckpanel
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
+import io.duckpanel.ExitRecord
 import io.duckpanel.PerformanceOptions
 import io.duckpanel.Platform
 import io.duckpanel.SDK_NAME
@@ -196,14 +197,31 @@ private fun JsonObject.options(): DuckpanelOptions {
 }
 
 private object AdapterPlatform : Platform {
+    private val file = File(System.getenv("DUCKPANEL_CONFORMANCE_STATE_DIR"), "adapter-exit")
     override val pid = ProcessHandle.current().pid().toInt()
 
     override fun nativeCrash(previousPid: Int) = null
 
+    fun lastExit(reason: String) {
+        file.parentFile.mkdirs()
+        file.writeText(reason)
+    }
+
     override fun exitRecord(
         previousPid: Int,
         previousStart: Long,
-    ) = null
+    ): ExitRecord? {
+        if (!file.isFile) return null
+        val reason = file.readText()
+        if (!file.delete()) return null
+        val time = System.currentTimeMillis()
+        return when (reason) {
+            "anr" -> ExitRecord("anr", "ANR", reason, time)
+            "oom", "oom_probable" -> ExitRecord("oom", "OutOfMemory", reason, time, probable = reason == "oom_probable")
+            "exit" -> ExitRecord("exit", "exit", reason, time)
+            else -> null
+        }
+    }
 
     override fun finished(previousPid: Int) = Unit
 
@@ -235,6 +253,7 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
     val client = currentClient(::warning) ?: return JsonNull
     val props = command["props"]?.jsonObject ?: JsonObject(emptyMap())
     when (cmd) {
+        "last_exit" -> AdapterPlatform.lastExit(command.text("reason"))
         "attachment_source" -> client.attachmentSource(FakeSource(command))
         "mark_no_capture" -> marked = command.getValue("on").jsonPrimitive.boolean
         "perf_start" -> client.recordAppStart(command.getValue("duration_ms").jsonPrimitive.double, command.text("kind"))

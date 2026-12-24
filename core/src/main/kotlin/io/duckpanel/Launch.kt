@@ -159,10 +159,18 @@ internal class Launch(
             Run(pid, start, debugger)
         }.getOrNull()
 
+    private fun marked(pid: Int): Boolean =
+        runCatching {
+            require(mark.length() in 1..1024)
+            val fields = Json.parseToJsonElement(mark.readText()).jsonObject
+            fields["v"] == JsonPrimitive(1) && fields["pid"] == JsonPrimitive(pid)
+        }.getOrDefault(false)
+
     fun recover(
         optedOut: Boolean,
         capture: Boolean,
         sendHang: ((JsonObject) -> Unit)?,
+        sendExit: (ExitRecord) -> Unit,
         send: (NativeCrash) -> Boolean,
     ) {
         val previous = previousRun()
@@ -173,8 +181,13 @@ internal class Launch(
                 val crash = runCatching { platform.nativeCrash(previous.pid) }.getOrNull()
                 if (crash != null) {
                     if (!send(crash)) return
-                } else if (!previous.debugger && sendHang != null) {
-                    savedHang(previous.pid)?.let(sendHang)
+                } else if (!previous.debugger && !marked(previous.pid)) {
+                    val exit = runCatching { platform.exitRecord(previous.pid, previous.start) }.getOrNull()
+                    if (exit != null) {
+                        sendExit(exit)
+                    } else if (sendHang != null) {
+                        savedHang(previous.pid)?.let(sendHang)
+                    }
                 }
             }
             platform.finished(previous.pid)
