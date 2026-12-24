@@ -65,6 +65,38 @@ class ErrorReportsTest {
         }
     }
 
+    @Test fun platformAndSdkFramesAreOutsideTheApp() {
+        val excluded =
+            listOf(
+                "android.os.MessageQueue",
+                "androidx.fragment.app.Fragment",
+                "com.android.internal.os.ZygoteInit",
+                "dalvik.system.VMStack",
+                "libcore.io.Linux",
+                "kotlinx.coroutines.DispatchedTask",
+                "io.duckpanel.Duckpanel",
+            )
+        val included = listOf("fixture.shop.Basket", "androidxfoo.Bar", "com.androidapps.Bar", "kotlinxfoo.Bar", "io.duckpanelfan.Bar")
+        for (name in excluded + included) {
+            val element = StackTraceElement(name, "nativePollOnce", null, -2)
+            assertEquals(JsonPrimitive(name in included), frame(element)["in_app"], name)
+        }
+    }
+
+    @Test fun hangWindowUsesFirstAppFrame() {
+        val reports = ErrorReports(DuckpanelOptions())
+        val poll = frame(StackTraceElement("android.os.MessageQueue", "nativePollOnce", null, -2))
+        val loop = frame(StackTraceElement("android.os.Looper", "loop", null, 12))
+        val app = frame(StackTraceElement("fixture.shop.Checkout", "onCreate", null, 24))
+
+        fun hang(vararg frames: JsonObject) = reports.report("Hang", "", "hang", false, false, JsonArray(frames.toList()), null, 1)
+
+        val stack = hang(poll, loop, app)!!.getValue("\$frames").jsonArray
+        assertEquals(app, stack.first { it.jsonObject["in_app"] == JsonPrimitive(true) })
+        repeat(4) { assertTrue(hang(poll, loop, app) != null) }
+        assertTrue(hang(loop, app) == null)
+    }
+
     @Test fun jvmFramePositions() {
         val reports = ErrorReports(DuckpanelOptions())
         val error = Exception()

@@ -22,13 +22,29 @@ private fun JsonObject.bytes() = toString().encodeToByteArray().size
 
 private fun JsonObject.objects(key: String) = (this[key] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
 
+private val platformPrefixes =
+    listOf(
+        "java.",
+        "javax.",
+        "jdk.",
+        "kotlin.",
+        "sun.",
+        "android.",
+        "androidx.",
+        "com.android.",
+        "dalvik.",
+        "libcore.",
+        "kotlinx.",
+        "io.duckpanel.",
+    )
+
 internal fun frame(element: StackTraceElement) =
     buildJsonObject {
         val name = element.className
         put("function", "$name.${element.methodName}".capped())
         put("file", element.fileName.orEmpty().capped())
         if (element.lineNumber >= 0) put("line", element.lineNumber)
-        put("in_app", listOf("java.", "javax.", "jdk.", "kotlin.", "sun.").none { name.startsWith(it) })
+        put("in_app", platformPrefixes.none { name.startsWith(it) })
     }
 
 internal class ErrorReports(
