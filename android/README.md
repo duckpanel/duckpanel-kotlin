@@ -375,8 +375,9 @@ compression and respects `Retry-After`. Upload failures warn and never
 fail the build. The plugin supports Gradle's configuration cache.
 
 Alternatively, use the Node CLI, `duckpanel symbols upload <path…>`.
-The server shows system libraries by library and offset without function
-names.
+On Android 12 and later, frames from Android's crash record include the
+function names the device knows, even for system libraries. On Android 11
+and earlier, the server shows only the library and offset for system frames.
 
 ## Obfuscated builds (R8)
 
@@ -440,8 +441,9 @@ packaging { jniLibs { excludes += "**/libduckpanel.so" } }
 With error capture enabled, Duckpanel then warns once with
 `duckpanel: native crash capture unavailable`. On Android 12 and later,
 you still get native crash stacks from Android's record when available.
-Below Android 12, you lose native crash capture. Java crashes, hangs,
-ANRs and exit records still work.
+On Android 11, Duckpanel still sends an `exit` report of type
+`CRASH_NATIVE` without frames. On older versions, Duckpanel sends no
+native crash report. Java crashes, hangs, ANRs and exit records still work.
 
 ## Development
 
