@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Android can now attach masked screenshots and app process logs to exception reports. Both are off by default. Crash attachments are saved for the next launch and uploaded only when the server requests them.
 - Android's crash handler no longer reports an uncaught CancellationException; it still passes it to the previous handler.
 - Android now names screens automatically from Activities and measures `$app_start`, `$screen_load`, `$frame_stats` and `$hang` (duration only). Set `hangThresholdMs` to adjust the threshold.
 - Add `DuckpanelInterceptor` to OkHttp clients for `$network_stats`. Use `networkName` to rename endpoints or exclude calls.
@@ -9,7 +10,7 @@
 - Set the current screen with `screen`. Error reports now include `$mechanism` and, when available, `$screen_name`.
 - `track` now refuses `$timing`, `$app_start`, `$screen_load`, `$web_vitals`, `$hang`, `$frame_stats` and `$network_stats` alongside `$error`.
 - Members marked `@DuckpanelInternal` are not part of the supported API.
-- Added `performance`, `performanceSampleRate`, `hangThresholdMs` and `networkName` before `logger` in `DuckpanelOptions`. Recompile Kotlin code built against 0.1.0 because the generated constructor and `copy` signatures changed.
+- Added `performance`, `performanceSampleRate`, `hangThresholdMs` `networkName`, `attachScreenshot`, `attachLogs`, `attachOn`, `noScreenshotOn`, `mask` and `beforeAttachment` before `logger` in `DuckpanelOptions`. Recompile Kotlin code built against 0.1.0 because the generated constructor and `copy` signatures changed.
 
 ## 0.1.0 (2026-12-21)
 

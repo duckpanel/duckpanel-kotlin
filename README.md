@@ -123,3 +123,52 @@ try {
     client.captureError(error, buildJsonObject { put("operation", "import") })
 }
 ```
+
+## Screenshots and logs
+
+Device logs can send text your app writes off the device, so `attachLogs` has its own switch, off by default. Use `beforeAttachment` to edit or reject the lines. Android screenshots (`attachScreenshot`) are also off by default. Each attachment requires both the corresponding app switch and the project owner's server switch before its contents can leave the device. The plain JVM core attaches nothing.
+
+In `Application.onCreate()`, pass options to the Android SDK. This example removes lines containing “token” and rejects both kinds of attachment on the Payment screen.
+
+```kotlin
+import io.duckpanel.DuckpanelOptions
+import io.duckpanel.android.Duckpanel
+
+// Inside onCreate()
+val options = DuckpanelOptions(
+    attachScreenshot = true,
+    attachLogs = true,
+    noScreenshotOn = listOf("Login", "Checkout*"),
+    beforeAttachment = { info ->
+        info.lines?.removeAll { it.contains("token", ignoreCase = true) }
+        info.screenName != "Payment"
+    },
+)
+Duckpanel.init(this, projectKey, options)
+```
+
+By default, only unhandled or fatal exceptions qualify. Set `attachOn = AttachOn.ALL` (`io.duckpanel.AttachOn`) to include handled exceptions. On a crash, Android saves the report first, then stores attachments beside it. At the next start, the SDK can send them if the report is still queued, the switches remain on and the attachments are at most 24 hours old. It uploads only the attachments the server requests by ID and token.
+
+`beforeAttachment` runs separately for each kind on the reporting thread, before taking a screenshot or after reading log lines. Returning `false` or throwing drops only that attachment. The SDK reads up to 500 recent logcat lines from your app's process, limits each line to 2,048 UTF-8 bytes and the total to 256 KiB, then compresses the edited text with gzip.
+
+### Screenshot privacy
+
+On Android API 26 and later, the SDK attempts at most one screenshot every two seconds. It copies only the resumed Activity's window, excluding dialogs, popups and the keyboard. It never copies a `FLAG_SECURE` window. Pending draws, a timeout or a masking failure can leave the report without a screenshot.
+
+`noScreenshotOn` matches the entire screen name, case-sensitively. Only `*` is special and matches zero or more characters. For example, `Checkout*` excludes both `Checkout` and `CheckoutDetails`. A nonempty list also blocks screenshots when the screen name is unknown.
+
+With `mask = true` (the default), the SDK covers visible `TextView` (including `EditText` and `Button`), `ImageView`, `WebView`, `SurfaceView` and `TextureView` bounds in black. It covers the **whole Compose area**, including all composables. With screenshots enabled, the SDK records bounds on each draw so it can cover both the last drawn and current positions after movement.
+
+Use these calls from Kotlin or Java with `io.duckpanel.android.Duckpanel`. Pass `false` as the second argument to clear a mark.
+
+```java
+Duckpanel.mask(customChart);      // Cover this view when masking is enabled.
+Duckpanel.unmask(publicLabel);   // Skip masking this view and its subtree.
+Duckpanel.noCapture(pinPad);     // Skip the entire screenshot while this view is shown.
+```
+
+In XML, put a tag inside the view. Use `@id/duckpanel_unmask` or `@id/duckpanel_no_capture` for the other two marks.
+
+```xml
+<tag android:id="@id/duckpanel_mask" android:value="true" />
+```
