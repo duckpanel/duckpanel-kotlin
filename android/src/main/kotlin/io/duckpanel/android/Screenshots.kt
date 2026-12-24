@@ -19,6 +19,7 @@ import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowManager
 import android.webkit.WebView
@@ -42,23 +43,54 @@ internal class Screenshots(
     Application.ActivityLifecycleCallbacks {
     val thread = HandlerThread("duckpanel-capture").apply { start() }
     private val handler = Handler(thread.looper)
+
+    @Volatile private var closed = false
     private var resumed: Activity? = null
+    private var decor: View? = null
+    private var drawn: List<Rect>? = null
+    private val listener =
+        ViewTreeObserver.OnDrawListener {
+            drawn = runCatching { decor?.rectangles(true) }.getOrNull()
+        }
 
     init {
         app.registerActivityLifecycleCallbacks(this)
     }
 
     fun close() {
+        closed = true
         app.unregisterActivityLifecycleCallbacks(this)
         thread.quit()
+        val main = Looper.getMainLooper()
+        if (Looper.myLooper() == main) detach() else Handler(main).post { detach() }
+    }
+
+    private fun detach() {
+        val root = decor
+        resumed = null
+        decor = null
+        drawn = null
+        if (root == null) return
+        runCatching { root.viewTreeObserver.removeOnDrawListener(listener) }.onFailure {
+            // Android forbids removing a draw listener during draw dispatch.
+            root.post { runCatching { root.viewTreeObserver.removeOnDrawListener(listener) }.getOrDefault(Unit) }
+        }
     }
 
     override fun onActivityResumed(activity: Activity) {
-        resumed = activity
+        if (closed || resumed === activity) return
+        detach()
+        runCatching {
+            val root = activity.window?.decorView ?: return
+            root.viewTreeObserver.addOnDrawListener(listener)
+            decor = root
+            resumed = activity
+            root.invalidate()
+        }.onFailure { detach() }
     }
 
     override fun onActivityPaused(activity: Activity) {
-        if (resumed === activity) resumed = null
+        if (resumed === activity) detach()
     }
 
     override fun onActivityCreated(
@@ -114,14 +146,10 @@ internal class Screenshots(
         val root = window.peekDecorView() ?: return null
         if (root.width == 0 || root.height == 0) return null
         if (root.isLayoutRequested || root.isDirty) return null
-        val rectangles = mutableListOf<Rect>()
-        if (!root.collect(mask, rectangles) || System.nanoTime() >= deadline) return null
-        // Global visible rectangles are relative to the decor, which can pan with the keyboard.
-        if (rectangles.isNotEmpty()) {
-            val location = IntArray(2)
-            root.getLocationInWindow(location)
-            rectangles.forEach { it.offset(location[0], location[1]) }
-        }
+        if (root !== decor) return null
+        val previous = drawn ?: return null
+        val rectangles = root.rectangles(mask) ?: return null
+        if (System.nanoTime() >= deadline) return null
         val image = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         val done = CountDownLatch(1)
         var success = false
@@ -137,11 +165,24 @@ internal class Screenshots(
         }
         val canvas = Canvas(image)
         val black = Paint().apply { color = Color.BLACK }
+        if (mask) previous.forEach { canvas.drawRect(it, black) }
         rectangles.forEach { canvas.drawRect(it, black) }
         val longest = maxOf(image.width, image.height)
         if (longest <= 1280) return image
         val scale = 1280.0 / longest
         return Bitmap.createScaledBitmap(image, (image.width * scale).roundToInt(), (image.height * scale).roundToInt(), true)
+    }
+
+    private fun View.rectangles(mask: Boolean): List<Rect>? {
+        val rectangles = mutableListOf<Rect>()
+        if (!collect(mask, rectangles)) return null
+        // Global visible rectangles are relative to the decor, which can pan with the keyboard.
+        if (rectangles.isNotEmpty()) {
+            val location = IntArray(2)
+            getLocationInWindow(location)
+            rectangles.forEach { it.offset(location[0], location[1]) }
+        }
+        return rectangles
     }
 
     private fun View.marked(id: Int): Boolean =

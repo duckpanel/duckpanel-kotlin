@@ -212,6 +212,108 @@ class ScreenshotsTest {
     }
 
     @Test
+    fun scrollKeepsOldMask() = movedText { group, _ -> group.scrollTo(0, 35) }
+
+    @Test
+    fun translationKeepsOldMask() = movedText { _, text -> text.translationY = 35f }
+
+    private fun movedText(move: (LinearLayout, TextView) -> Unit) {
+        val text = TextView(app).apply { setText("Private") }
+        // Keep the decor clean to exercise the union even when translation invalidates its parent.
+        val group =
+            object : LinearLayout(app) {
+                override fun onDescendantInvalidated(
+                    child: View,
+                    target: View,
+                ) = Unit
+
+                @Deprecated("Software invalidation")
+                override fun invalidateChildInParent(
+                    location: IntArray,
+                    dirty: Rect,
+                ) = null
+            }
+        group.addView(text, 200, 70)
+        val capture =
+            Screenshots(app) { _, image, listener, _ ->
+                image.eraseColor(Color.WHITE)
+                listener.onPixelCopyFinished(PixelCopy.SUCCESS)
+            }
+        show(group)
+        val old = Rect()
+        assertTrue(text.getGlobalVisibleRect(old))
+        move(group, text)
+        val image = capture.bitmap(true)!!
+        assertEquals(setOf(Color.BLACK), image.colors(text))
+        val pixels = IntArray(old.width() * old.height())
+        image.getPixels(pixels, 0, old.width(), old.left, old.top, old.width(), old.height())
+        assertEquals(setOf(Color.BLACK), pixels.toSet())
+    }
+
+    @Test
+    fun requiresDrawAfterResume() {
+        val activity = show()
+        source.onActivityResumed(activity)
+        assertNull(source.bitmap(true))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNotNull(source.bitmap(true))
+    }
+
+    @Test
+    fun lastDrawCanVetoCapture() {
+        val view = View(app)
+        Duckpanel.noCapture(view)
+        assertNull(source.bitmap(false))
+        show(view)
+        Duckpanel.noCapture(view, false)
+        assertNull(source.bitmap(false))
+    }
+
+    @Test
+    fun stopsWalkingAfterPauseAndClose() {
+        var walks = 0
+        val view =
+            object : TextView(app) {
+                override fun getGlobalVisibleRect(
+                    rect: Rect,
+                    globalOffset: Point?,
+                ): Boolean {
+                    walks++
+                    return super.getGlobalVisibleRect(rect, globalOffset)
+                }
+            }
+        assertNull(source.bitmap(true))
+        val activity = show(view)
+        val observer = activity.window.decorView.viewTreeObserver
+        walks = 0
+        observer.dispatchOnDraw()
+        assertEquals(1, walks)
+        source.onActivityPaused(activity)
+        observer.dispatchOnDraw()
+        assertEquals(1, walks)
+        source.onActivityResumed(activity)
+        observer.dispatchOnDraw()
+        assertEquals(2, walks)
+        source.close()
+        observer.dispatchOnDraw()
+        assertEquals(2, walks)
+    }
+
+    @Test
+    fun initDuringResumeRechecksOwner() {
+        val activity = Robolectric.buildActivity(ConsentActivity::class.java).setup().get()
+        activity.lifecycle.currentState = Lifecycle.State.STARTED
+        val client = Duckpanel.init(activity, "test-key", DuckpanelOptions(attachScreenshot = true))
+        try {
+            activity.lifecycle.currentState = Lifecycle.State.RESUMED
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNotNull(app.sources.single().bitmap(true))
+        } finally {
+            client.close().get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test
     fun rejectsUndrawnChanges() {
         val text = TextView(app).apply { text = "Private" }
         val group = LinearLayout(app).apply { addView(text) }
@@ -238,6 +340,7 @@ class ScreenshotsTest {
         val text = TextView(app)
         assertNull(source.bitmap(true))
         show(text)
+        assertNotNull(source.bitmap(true))
         text.animation =
             TranslateAnimation(0f, 120f, 0f, 0f).apply {
                 duration = 5000
@@ -260,6 +363,7 @@ class ScreenshotsTest {
         shadowOf(Looper.getMainLooper()).idle()
         val client = Duckpanel.init(activity, "test-key", DuckpanelOptions(attachScreenshot = true))
         try {
+            shadowOf(Looper.getMainLooper()).idle()
             assertNotNull(app.sources.single().bitmap(true))
         } finally {
             client.close().get(5, TimeUnit.SECONDS)
@@ -283,6 +387,8 @@ class ScreenshotsTest {
         child.visibility = View.VISIBLE
         shadowOf(Looper.getMainLooper()).idle()
         child.setTag(R.id.duckpanel_no_capture, "false")
+        child.invalidate()
+        shadowOf(Looper.getMainLooper()).idle()
         assertNotNull(source.bitmap(true))
     }
 
@@ -299,7 +405,7 @@ class ScreenshotsTest {
         assertNull(source.bitmap(true))
         show(view)
         assertNull(source.bitmap(true))
-        assertNotNull(source.bitmap(false))
+        assertNull(source.bitmap(false))
     }
 
     @Test

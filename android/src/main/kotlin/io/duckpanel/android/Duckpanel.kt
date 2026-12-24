@@ -110,7 +110,7 @@ object Duckpanel {
             if (options.attachScreenshot && Build.VERSION.SDK_INT >= 26) {
                 val screenshots = Screenshots(app)
                 if (context is Activity && context is LifecycleOwner) {
-                    onMain {
+                    Handler(Looper.getMainLooper()).post {
                         val state = runCatching { context.lifecycle.currentState }.getOrNull()
                         if (state == Lifecycle.State.RESUMED) screenshots.onActivityResumed(context)
                     }
