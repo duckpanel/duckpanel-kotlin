@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -14,12 +15,13 @@
 extern int duckpanel_install(const char *);
 extern void duckpanel_uninstall(void);
 extern int duckpanel_test_fault_after_first_write;
+extern uintptr_t duckpanel_test_strip(uintptr_t);
 
 __attribute__((noinline)) void crash_c(void) { *(volatile int *)0 = 1; }
 __attribute__((noinline)) void crash_b(void) { crash_c(); }
 __attribute__((noinline)) void crash_a(void) { crash_b(); }
 
-enum scenario { WALK, ABORT_CASE, PREVIOUS, CHAIN, REPLACE, LEAVE, FAULT, BAD_FP, BOTH, RESTORE };
+enum scenario { WALK, ABORT_CASE, PREVIOUS, CHAIN, REPLACE, LEAVE, FAULT, BAD_FP, BOTH, RESTORE, PAC };
 static int marker;
 static atomic_int hits, ready;
 static struct sigaction saved;
@@ -93,7 +95,28 @@ static void child(void) {
     _exit(3);
 }
 
+static int pac(void) {
+    if (!(getauxval(AT_HWCAP) & HWCAP_PACA)) return -1;
+    uintptr_t code = (uintptr_t)crash_a;
+    register uintptr_t x17 __asm__("x17") = code, x16 __asm__("x16") = 42;
+    __asm__("hint #8" : "+r"(x17) : "r"(x16)); // pacia1716
+    uintptr_t high = code | 0x7full << 48 | 0xffull << 56;
+    return x17 != code && duckpanel_test_strip(x17) == code && duckpanel_test_strip(high) == code &&
+           duckpanel_test_strip(code) == code;
+}
+
+static int mapped(char *data, uintptr_t address) {
+    for (char *line = strstr(data, "\nmaps\n"); line && (line = strchr(line + 1, '\n')) &&
+         strncmp(line + 1, "maps-end", 8);) {
+        char *end;
+        uintptr_t low = strtoul(line + 1, &end, 16), high = strtoul(end + 1, NULL, 16);
+        if (low <= address && address < high) return 1;
+    }
+    return 0;
+}
+
 static int test(enum scenario which) {
+    if (which == PAC) return pac();
     scenario = which;
     unlink("record");
     marker = open("marker", O_RDWR | O_CREAT | O_TRUNC, 0600);
@@ -135,15 +158,18 @@ static int test(enum scenario which) {
         if (!dladdr((void *)strtoul(line, NULL, 16), &info) || !info.dli_sname ||
             strcmp(info.dli_sname, names[i])) return 0;
     }
+    for (line = data; (line = strstr(line, "\nframe ")); )
+        if (!mapped(data, strtoul(line += 7, NULL, 16))) return 0;
     return strstr(data, "\nmaps\n") && strstr(data, "\nmaps-end\n");
 }
 
 int main(void) {
-    const char *names[] = {"walk","abort","previous","chain","replace","leave","fault","bad fp","both","restore"};
+    const char *names[] = {"walk","abort","previous","chain","replace","leave","fault","bad fp","both","restore","pac"};
     int failed = 0;
-    for (int i = WALK; i <= RESTORE; i++) {
+    for (int i = WALK; i <= PAC; i++) {
         int ok = test(i);
-        printf("%s %s\n", ok ? "PASS" : "FAIL", names[i]);
+        if (ok < 0) printf("SKIP %s (no pointer authentication)\n", names[i]);
+        else printf("%s %s\n", ok ? "PASS" : "FAIL", names[i]);
         failed |= !ok;
     }
     unlink("marker");

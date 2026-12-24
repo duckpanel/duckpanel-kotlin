@@ -33,6 +33,24 @@ static char record[32 * 1024], maps[4096];
 int duckpanel_test_fault_after_first_write;
 #endif
 
+// Removes arm64 pointer authentication bits. xpaclri is a NOP on CPUs without them and keeps
+// the top byte, which the CPU ignores in user addresses, so that is cleared too.
+static inline uintptr_t strip(uintptr_t value) {
+#ifdef __aarch64__
+    register uintptr_t x30 __asm__("x30") = value;
+    __asm__("hint #7" : "+r"(x30));
+    return x30 & ~(0xffull << 56);
+#else
+    return value;
+#endif
+}
+
+#ifdef DUCKPANEL_TESTING
+uintptr_t duckpanel_test_strip(uintptr_t value) {
+    return strip(value);
+}
+#endif
+
 static char *literal(char *p, const char *s) {
     while (*s) *p++ = *s++;
     return p;
@@ -77,12 +95,12 @@ static char *context(char *p) {
 
 static char *frames(char *p, mcontext_t *m) {
 #if defined(__x86_64__)
-    return address(p, "frame 0x", m->gregs[REG_RIP]);
+    return address(p, "frame 0x", strip(m->gregs[REG_RIP]));
 #elif defined(__i386__)
-    return address(p, "frame 0x", m->gregs[REG_EIP]);
+    return address(p, "frame 0x", strip(m->gregs[REG_EIP]));
 #else
 #ifdef __aarch64__
-    uintptr_t fp = m->regs[29], sp = m->sp, lr = m->regs[30], pc = m->pc;
+    uintptr_t fp = m->regs[29], sp = m->sp, lr = strip(m->regs[30]), pc = strip(m->pc);
 #else
     uintptr_t fp = m->arm_fp, sp = m->arm_sp, lr = m->arm_lr, pc = m->arm_pc;
 #endif
@@ -93,6 +111,7 @@ static char *frames(char *p, mcontext_t *m) {
         // NDK Clang saves {previous fp, lr} at x29 on arm64 and r11 in ARM mode.
         if (write(channel[1], (void *)fp, sizeof(pair)) != sizeof(pair) ||
             read(channel[0], pair, sizeof(pair)) != sizeof(pair)) break;
+        pair[1] = strip(pair[1]);
         if (lr && lr != pair[1]) {
             p = address(p, "frame 0x", lr);
             count++;
