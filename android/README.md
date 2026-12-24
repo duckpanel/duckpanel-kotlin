@@ -258,8 +258,10 @@ thread without an alternate stack can leave no handler record. The same
 applies if the library is excluded or fails to load.
 
 Without a handler record, Android 12 and later can still supply a usable
-tombstone. Duckpanel then sends frames with `$mechanism` set to `signal`
-and uses the new run's context. Otherwise, as on Android 11, a matching
+tombstone. Duckpanel then sends frames with `$mechanism` set to `signal`.
+Nothing from the crashed run survives, so the report has no screen and
+an empty `$trail`; its session and app version are the new run's.
+Otherwise, as on Android 11, a matching
 `CRASH_NATIVE` [exit record](#anrs-and-exit-records) gives an `exit`
 report without frames. Below Android 11, the crash goes unreported.
 
