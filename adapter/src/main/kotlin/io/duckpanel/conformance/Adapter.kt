@@ -59,6 +59,7 @@ fun main() {
                     add("network")
                     add("hangs")
                     add("hang_errors")
+                    add("exit_reasons")
                     add("screenshot")
                     add("masking")
                     add("logs")

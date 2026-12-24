@@ -93,7 +93,8 @@ object Duckpanel {
         val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val resolved = options.copy(storageDirectory = directory, appVersion = options.appVersion ?: packageVersion(context))
         val sdk = io.duckpanel.Duckpanel(sessionClock)
-        val client = sdk.init(projectKey, resolved, deviceProperties(context), if (debug) "development" else "production", AndroidPlatform)
+        val platform = AndroidPlatform(context.applicationContext)
+        val client = sdk.init(projectKey, resolved, deviceProperties(context), if (debug) "development" else "production", platform)
         if (sdk.currentClient {} == null) return client
         if (runCatching(isDebugger).getOrDefault(false)) client.markDebugged()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -203,7 +204,9 @@ object Duckpanel {
 }
 
 @OptIn(DuckpanelInternal::class)
-private object AndroidPlatform : io.duckpanel.Platform {
+private class AndroidPlatform(
+    private val context: Context,
+) : io.duckpanel.Platform {
     override val pid = Process.myPid()
 
     override fun nativeCrash(previousPid: Int) = null
@@ -211,7 +214,7 @@ private object AndroidPlatform : io.duckpanel.Platform {
     override fun exitRecord(
         previousPid: Int,
         previousStart: Long,
-    ) = null
+    ) = ExitRecords(context).read(previousPid, previousStart)
 
     override fun finished(previousPid: Int) = Unit
 
