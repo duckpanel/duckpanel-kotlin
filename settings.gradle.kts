@@ -6,4 +6,4 @@ pluginManagement {
 }
 
 rootProject.name = "duckpanel-kotlin"
-include("core", "adapter", "android")
+include("core", "adapter", "android", "gradle-plugin")
