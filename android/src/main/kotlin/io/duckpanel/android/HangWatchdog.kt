@@ -8,36 +8,62 @@ internal class HangWatchdog(
     private val report: (Long) -> Unit,
     private val clock: () -> Long = SystemClock::uptimeMillis,
     private val post: (Runnable) -> Unit = Handler(Looper.getMainLooper())::post,
+    private val hangErrorMs: () -> Long? = { null },
+    private val onStack: (Array<StackTraceElement>) -> Unit = {},
+    private val stack: () -> Array<StackTraceElement> = { Looper.getMainLooper().thread.stackTrace },
+    private val isDebugger: () -> Boolean = android.os.Debug::isDebuggerConnected,
+    private val onDebugged: () -> Unit = {},
+    private val discardStack: () -> Unit = {},
 ) {
     @Volatile var thread: Thread? = null
         private set
 
     private var stopped = false
-    private var pending: Any? = null
+
+    private class Tick(
+        val postedAt: Long,
+    ) {
+        var sampled = false
+    }
+
+    private var pending: Tick? = null
 
     private inline fun safely(action: () -> Unit) {
         runCatching(action).getOrElse { Unit }
     }
 
+    private fun debugging(): Boolean {
+        if (!isDebugger()) return false
+        val tick = pending
+        pending = null
+        safely(onDebugged)
+        if (tick?.sampled == true) safely(discardStack)
+        return true
+    }
+
     @Synchronized fun check(): Long {
-        if (!stopped && pending == null) {
-            runCatching {
-                val postedAt = clock()
-                val tick = Any()
-                pending = tick
-                post { safely { deliver(tick, postedAt) } }
-            }.getOrElse { pending = null }
+        safely {
+            if (stopped || debugging()) return@safely
+            val tick = pending
+            if (tick == null) {
+                val next = Tick(clock())
+                pending = next
+                runCatching { post { safely { deliver(next) } } }.onFailure { pending = null }
+            } else if (!tick.sampled) {
+                val threshold = hangErrorMs() ?: return@safely
+                if (clock() - tick.postedAt >= threshold) {
+                    tick.sampled = true
+                    runCatching { onStack(stack()) }.onFailure { pending = null }
+                }
+            }
         }
         return 100
     }
 
-    @Synchronized private fun deliver(
-        tick: Any,
-        postedAt: Long,
-    ) {
-        if (pending !== tick) return
+    @Synchronized private fun deliver(tick: Tick) {
+        if (pending !== tick || debugging()) return
         pending = null
-        val lag = clock() - postedAt
+        val lag = clock() - tick.postedAt
         if (lag >= 250) report(lag)
     }
 

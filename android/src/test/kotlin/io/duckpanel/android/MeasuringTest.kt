@@ -69,6 +69,65 @@ class MeasuringTest {
         assertTrue(!isAlive)
     }
 
+    private fun debugged(): String {
+        client.hasOptedOut().join()
+        val run = app.filesDir.walk().single { it.name == "run.json" }
+        return Json.parseToJsonElement(run.readText()).jsonObject.field("debugger")
+    }
+
+    @Test fun debuggerAtLaunchMarksRun() {
+        client = Duckpanel.init(app, "key", options, isDebugger = { true }, sessionClock = System::currentTimeMillis)
+        assertEquals("true", debugged())
+    }
+
+    private fun heldTick(debug: Boolean) {
+        var now = 0L
+        var attached = false
+        client = Duckpanel.init(app, "key", options, { now }, isDebugger = { attached }, sessionClock = System::currentTimeMillis)
+        client.hasOptedOut().join()
+        buildActivity(HomeActivity::class.java).create().start()
+        val dog = checkNotNull(measuring().watchdog)
+        dog.check()
+        attached = debug
+        now = 2100
+        dog.check()
+        shadowOf(Looper.getMainLooper()).idle()
+        client.flush().join()
+    }
+
+    @Test fun debuggerAfterSamplingClearsSavedHang() {
+        var now = 0L
+        var attached = false
+        client = Duckpanel.init(app, "key", options, { now }, isDebugger = { attached }, sessionClock = System::currentTimeMillis)
+        client.hasOptedOut().join()
+        buildActivity(HomeActivity::class.java).create().start()
+        val dog = checkNotNull(measuring().watchdog)
+        dog.check()
+        now = 2100
+        dog.check()
+        client.hasOptedOut().join()
+        val saved = app.filesDir.walk().single { it.name == "hang.json" }
+        attached = true
+        dog.check()
+        shadowOf(Looper.getMainLooper()).idle()
+        client.flush().join()
+        assertTrue(!saved.exists())
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun recoveredHangSendsNumberAndError() {
+        heldTick(false)
+        assertEquals(1, events.count { it.field("event") == "\$hang" })
+        val props = events.map { it.getValue("props").jsonObject }
+        assertEquals(1, props.count { it["\$error_type"]?.jsonPrimitive?.content == "Hang" })
+    }
+
+    @Test fun debuggerDuringHangMarksRunAndSuppressesBothEvents() {
+        heldTick(true)
+        assertEquals("true", debugged())
+        assertTrue(events.isEmpty())
+    }
+
     @Test fun watchdogFollowsActivityAndConsent() {
         var now = 0L
         var posts = 0

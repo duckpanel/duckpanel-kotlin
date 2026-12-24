@@ -22,10 +22,26 @@ internal class Measuring(
     private val clock: () -> Long = SystemClock::uptimeMillis,
     private val processStart: Long,
     coldCandidate: Boolean,
+    isDebugger: () -> Boolean = android.os.Debug::isDebuggerConnected,
     post: (Runnable) -> Unit = Handler(Looper.getMainLooper())::post,
 ) : Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
-    val watchdog = if (options.hangs) HangWatchdog({ client.recordHang(it.toDouble()) }, clock, post) else null
+    val watchdog =
+        if (options.hangs) {
+            HangWatchdog(
+                { client.recordHang(it.toDouble()) },
+                clock,
+                post,
+                hangErrorMs = client::hangErrorMs,
+                onStack = client::hangStack,
+                isDebugger = isDebugger,
+                onDebugged = client::markDebugged,
+                // A duration below both thresholds clears the saved candidate without emitting events.
+                discardStack = { client.recordHang(0.0) },
+            )
+        } else {
+            null
+        }
     private var optedOut = true
 
     @Synchronized private fun updateWatchdog(choice: Boolean? = null) {

@@ -8,6 +8,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -79,6 +80,7 @@ object Duckpanel {
             info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
         },
         runLogcat: (List<String>) -> java.lang.Process = { ProcessBuilder(it).start() },
+        isDebugger: () -> Boolean = Debug::isDebuggerConnected,
         sessionClock: () -> Long,
     ): DuckpanelClient {
         active?.let { return it.init(projectKey, options) }
@@ -91,8 +93,9 @@ object Duckpanel {
         val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val resolved = options.copy(storageDirectory = directory, appVersion = options.appVersion ?: packageVersion(context))
         val sdk = io.duckpanel.Duckpanel(sessionClock)
-        val client = sdk.init(projectKey, resolved, deviceProperties(context), if (debug) "development" else "production")
+        val client = sdk.init(projectKey, resolved, deviceProperties(context), if (debug) "development" else "production", AndroidPlatform)
         if (sdk.currentClient {} == null) return client
+        if (runCatching(isDebugger).getOrDefault(false)) client.markDebugged()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         val handler =
             if (options.captureErrors) {
@@ -141,7 +144,7 @@ object Duckpanel {
                             .isAtLeast(Lifecycle.State.STARTED) &&
                             foregroundAtLaunch()
                     }.getOrDefault(false)
-            val measuring = Measuring(app, client, options.performance, clock, processStart, coldCandidate)
+            val measuring = Measuring(app, client, options.performance, clock, processStart, coldCandidate, isDebugger)
             measuring.start()
             client.onClosed { onMain { measuring.stop() } }
         }
@@ -197,4 +200,20 @@ object Duckpanel {
             "\$screen" to "${width}x$height",
         )
     }
+}
+
+@OptIn(DuckpanelInternal::class)
+private object AndroidPlatform : io.duckpanel.Platform {
+    override val pid = Process.myPid()
+
+    override fun nativeCrash(previousPid: Int) = null
+
+    override fun exitRecord(
+        previousPid: Int,
+        previousStart: Long,
+    ) = null
+
+    override fun finished(previousPid: Int) = Unit
+
+    override fun crashContext(json: String) = Unit
 }
