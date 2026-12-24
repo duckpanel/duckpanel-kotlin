@@ -7,3 +7,4 @@ PREFERENCES.md
 .kotlin/
 build/
 local.properties
+.cxx/
