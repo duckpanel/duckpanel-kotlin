@@ -153,7 +153,7 @@ val options = DuckpanelOptions(
 Duckpanel.init(this, projectKey, options)
 ```
 
-By default, only unhandled or fatal exceptions qualify. Set `attachOn = AttachOn.ALL` (`io.duckpanel.AttachOn`) to include handled exceptions. Automatic crash attachments require `captureErrors = true` (off by default). On a crash, Android saves the report first, then stores attachments beside it. At the next start, the SDK can send them if the report is still queued, the switches remain on and the attachments are at most 24 hours old. It uploads only the attachments the server requests by ID and token.
+By default, only unhandled or fatal exceptions qualify. Set `attachOn = AttachOn.ALL` (`io.duckpanel.AttachOn`) to include handled exceptions. Automatic crash attachments require `captureErrors = true` (off by default). On a crash, Android saves the report first, then stores attachments beside it, and the crashed process sends nothing more. At the next start, the SDK can send them if the report is still queued, the switches remain on and the attachments are at most 24 hours old. It uploads only the attachments the server requests by ID and token.
 
 `beforeAttachment` runs separately for each kind on the reporting thread, before taking a screenshot or after reading log lines. Returning `false` or throwing drops only that attachment. The SDK reads up to 500 recent logcat lines from your app's process, limits each line to 2,048 UTF-8 bytes and the total to 256 KiB, then compresses the edited text with gzip.
 

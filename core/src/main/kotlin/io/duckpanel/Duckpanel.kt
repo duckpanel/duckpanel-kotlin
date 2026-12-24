@@ -404,9 +404,14 @@ class DuckpanelClient internal constructor(
 
     private val crashing = AtomicBoolean()
 
+    // Set once the uncaught-crash handler starts. The process may linger (a crash dialog), so
+    // nothing more is built or sent; saved events and crash attachments go at the next start.
+    @Volatile private var crashed = false
+
     @DuckpanelInternal
     @JvmSynthetic
     fun captureCrash(throwable: Throwable) {
+        crashed = true
         runCatching { capture(throwable, null, true, crash = true) }.getOrElse { Unit }
     }
 
@@ -893,7 +898,7 @@ class DuckpanelClient internal constructor(
         queue.trim(cap)
         if (queue.dropped != dropped) attachments.sweep(queue)
         val appended = runCatching { storage.append(queue, item) }.isSuccess
-        if (queue.events.size >= threshold) {
+        if (!crashed && queue.events.size >= threshold) {
             queue.build(threshold)
             if (!sending) {
                 if (save()) onSaved?.invoke()
@@ -1059,7 +1064,7 @@ class DuckpanelClient internal constructor(
     }
 
     private fun drain() {
-        while (queue.events.isNotEmpty()) queue.build(threshold)
+        while (!crashed && queue.events.isNotEmpty()) queue.build(threshold)
         save()
         pump()
     }
@@ -1075,7 +1080,7 @@ class DuckpanelClient internal constructor(
     }
 
     private fun upload(now: Long) {
-        if (uploading || attachments.held.isEmpty()) return
+        if (crashed || uploading || attachments.held.isEmpty()) return
         uploadWake?.cancel(false)
         val (id, item) =
             attachments.held.entries
@@ -1108,7 +1113,7 @@ class DuckpanelClient internal constructor(
         if (sending) return
         wake?.cancel(false)
         val now = System.currentTimeMillis()
-        val batch = queue.batches.firstOrNull { it.due <= minOf(now, closingAt) }
+        val batch = queue.batches.firstOrNull { !crashed && it.due <= minOf(now, closingAt) }
         if (batch == null) {
             if (uploading && closingAt == Long.MAX_VALUE) return
             val finished = waiters.toList()
@@ -1119,7 +1124,7 @@ class DuckpanelClient internal constructor(
                 // Release platform hooks before close().join() allows immediate reinitialization.
                 cleanup.complete(Unit)
                 closed.complete(Unit)
-            } else {
+            } else if (!crashed) {
                 queue.batches.minOfOrNull { it.due }?.let { wake = worker.schedule({ pump() }, it - now, MILLISECONDS) }
             }
             return

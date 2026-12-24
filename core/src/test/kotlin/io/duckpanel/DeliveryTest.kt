@@ -406,8 +406,8 @@ class DeliveryTest {
         client.captureCrash(Exception("first crash"))
         assertTrue(saved)
         assertEquals(1, masks.size)
-        assertEquals(2, reports(client).size)
         assertEquals(2, crashFiles.list()!!.size)
+        assertEquals(2, nextStart(client).size)
     }
 
     @Test fun crashSurvivesThrowingVetoAndSource() {
@@ -418,7 +418,7 @@ class DeliveryTest {
         veto = false
         now += 2000
         client.captureCrash(Exception("two"))
-        assertEquals(2, reports(client).size)
+        assertEquals(2, nextStart(client).size)
         assertTrue(crashFiles.list().isNullOrEmpty())
     }
 
@@ -432,8 +432,60 @@ class DeliveryTest {
         val storage = Storage("a&b", opts)
         val queue = storage.read()
         assertEquals(if (opts.attachLogs) 3 else 2, crashFiles.list()!!.size)
-        assertEquals(null, reports(client).single().listing())
+        client.close().get(10, SECONDS)
+        assertTrue(bodies.isEmpty())
         storage.save(queue.apply(edit))
+    }
+
+    // The crashed process stays alive (a crash dialog) but sends nothing; the next start sends.
+    private fun nextStart(
+        crashed: DuckpanelClient,
+        opts: DuckpanelOptions = crashOptions,
+    ): List<JsonObject> {
+        crashed.close().get(10, SECONDS)
+        assertTrue(bodies.isEmpty())
+        return reports(start(opts))
+    }
+
+    @Test fun crashStopsDeliveryUntilNextStart() {
+        val opts = crashOptions.copy(attachLogs = true, flushInterval = 1000)
+        val client = camera(opts)
+        client.captureError(Exception("handled"))
+        client.flush().get(10, SECONDS)
+        assertEquals(1, batch().getValue("events").jsonArray.size)
+        client.captureCrash(Exception("crash"))
+        client.track("after")
+        client.flush().get(10, SECONDS)
+        Thread.sleep(1500)
+        assertTrue(bodies.isEmpty())
+        val sent = nextStart(client, opts)
+        assertEquals(2, sent.size)
+        val listed = sent.mapNotNull { it["\$attachments"] }.single()
+        val kinds = listed.jsonArray.map { it.jsonObject.getValue("kind").jsonPrimitive }
+        assertEquals(listOf(JsonPrimitive("screenshot"), JsonPrimitive("log")), kinds)
+        assertTrue(crashFiles.list()!!.isEmpty())
+    }
+
+    @Test fun crashAtThresholdBuildsNothing() {
+        val opts = crashOptions.copy(flushAt = 1)
+        val client = camera(opts)
+        client.captureCrash(Exception("crash"))
+        client.track("after")
+        client.flush().get(10, SECONDS)
+        assertEquals(2, Storage("a&b", opts).read().events.size)
+        val sent = nextStart(client)
+        assertEquals(2, sent.size)
+        assertEquals(JsonPrimitive("screenshot"), sent.first().listing()!!["kind"])
+    }
+
+    @Test fun fatalKeepsDelivering() {
+        val client = start()
+        client.captureFatal(Exception("fatal"))
+        client.flush().get(10, SECONDS)
+        assertEquals(1, batch().getValue("events").jsonArray.size)
+        client.track("later")
+        client.close().get(10, SECONDS)
+        assertEquals(1, batch().getValue("events").jsonArray.size)
     }
 
     @Test fun crashRecoveryUploadsStoredBytes() {
