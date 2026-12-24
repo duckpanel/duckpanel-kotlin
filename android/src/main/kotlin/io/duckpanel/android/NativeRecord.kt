@@ -150,7 +150,7 @@ internal class NativeRecord(
         }.getOrNull()
 }
 
-private val runtimeLibraries = setOf("libduckpanel.so", "libc.so", "libart.so", "libandroid_runtime.so", "libc++_shared.so")
+internal val runtimeLibraries = setOf("libduckpanel.so", "libc.so", "libart.so", "libandroid_runtime.so", "libc++_shared.so")
 private val elfMagic = byteArrayOf(127, 69, 76, 70)
 private val spaces = Regex("\\s+")
 
