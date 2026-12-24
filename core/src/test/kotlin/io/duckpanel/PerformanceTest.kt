@@ -410,6 +410,33 @@ class PerformanceTest {
         assertEquals(listOf<String?>("A", "B"), seen)
     }
 
+    @Test fun resetKeepsRunningTimer() {
+        batch {
+            it.time("checkout").join()
+            now += 10
+            it.reset().join()
+            now += 20
+            it.timeEnd("checkout")
+        }.single().measurement("\$timing", 30)
+    }
+
+    @Test fun resetKeepsOpenFrameWindow() {
+        batch {
+            it.recordFrame(4.0)
+            now += 30_000
+            it.reset().join()
+            it.flush().join()
+            assertTrue(received.isEmpty())
+            now += 30_000
+            it.checkDue()
+            it.flush().join()
+            val event = received.single()
+            assertEquals(JsonPrimitive("\$frame_stats"), event["event"])
+            val props = event.getValue("props").jsonObject
+            assertEquals(JsonPrimitive(1), props.getValue("\$buckets").jsonArray[0])
+        }
+    }
+
     @Test fun screenSurvivesIdentityAndConsentChanges() {
         val reports =
             batch { client ->

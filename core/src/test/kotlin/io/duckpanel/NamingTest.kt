@@ -19,7 +19,8 @@ class NamingTest {
         assertEquals("api.example.com/files/deadbeefcafe", endpointName("https://api.example.com/files/deadbeefcafe"))
         assertEquals("api.example.com/tokens/*", endpointName("https://api.example.com/tokens/abcDEF123456ghiJKL"))
         assertEquals("api.example.com/v2/report-2024", endpointName("https://api.example.com/v2/report-2024"))
-        assertEquals("api.example.com/", endpointName("https://api.example.com"))
+        assertEquals("h.example/", endpointName("https://h.example"))
+        assertEquals("h.example/", endpointName("https://h.example?x=1"))
         assertEquals("api.example.com/search", endpointName("https://api.example.com/search?q=1"))
         for (url in listOf("data:x", "ftp://h/x", "not a url", "http:///x")) assertEquals(null, endpointName(url))
     }
@@ -33,11 +34,15 @@ class NamingTest {
         assertEquals("/blog/*/*/my-post", routeName("/blog/2024/12/my-post"))
         assertEquals("/level_1", routeName("/level_1"))
         assertEquals("/", routeName("/"))
-        assertEquals("/", routeName("?tab=items"))
+        assertEquals("/", routeName(""))
+        assertEquals("/", routeName("?tab=1"))
+        assertEquals("/", routeName("#top"))
+        assertEquals("/n/١٢٣٤", routeName("/n/١٢٣٤"))
     }
 
     @Test fun identifiers() {
         assertTrue(idLike("8841"))
+        assertFalse(idLike("١٢٣٤٥٦٧٨٩٠١٢٣٤٥٦"))
         assertTrue(idLike("3f2a9c1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f"))
         assertTrue(idLike("9fceb02d0ae598e95dc970b74767f19372d61af8"))
         assertTrue(idLike("abcDEF123456ghiJKL"))
