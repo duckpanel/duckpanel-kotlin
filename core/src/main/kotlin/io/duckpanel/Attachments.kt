@@ -69,6 +69,7 @@ internal class Attachments(
 
     fun plan(
         report: JsonObject,
+        currentScreen: String?,
         now: Double,
     ): AttachmentInfo? {
         if (report["\$mechanism"] != JsonPrimitive("exception")) return null
@@ -79,7 +80,7 @@ internal class Attachments(
         if (handled && !fatal && options.attachOn != AttachOn.ALL) return null
         if (!options.attachScreenshot || held.size >= 10 || now - lastShot < 2000) return null
         val screen = (report["\$screen_name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        if (options.noScreenshotOn.any { screen == null || screen.matchesGlob(it) }) return null
+        if (options.noScreenshotOn.any { currentScreen == null || currentScreen.matchesGlob(it) }) return null
         val type = (report["\$error_type"] as? JsonPrimitive)?.takeIf { it.isString } ?: return null
         lastShot = now
         return AttachmentInfo("screenshot", screen, type.content, handled, fatal, null)

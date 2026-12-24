@@ -297,6 +297,10 @@ class DuckpanelClient internal constructor(
 
     private val attachments = Attachments(options)
 
+    // Worker-owned. Removing a pending write also invalidates its caller's capture result.
+    private val pendingReports = mutableSetOf<() -> Unit>()
+    private val pendingSavedOnClose = CompletableFuture<Unit>()
+
     @DuckpanelInternal
     @JvmSynthetic
     fun attachmentSource(source: AttachmentSource?) {
@@ -332,17 +336,21 @@ class DuckpanelClient internal constructor(
                     errors.record("\$error", JsonObject(emptyMap()), time)
                     append("\$error", time, props, defaultTtl?.eventDays(time))
                 }
-                val plan = attachments.plan(fitted, now)
+                val plan = attachments.plan(fitted, currentScreen, now)
                 if (plan == null) {
                     finish(fitted)
                 } else {
+                    val saveBare = { finish(fitted) }
+                    pendingReports.add(saveBare)
                     pending = {
                         val item = attachments.capture(plan, time)
                         val written =
                             change {
-                                if (!optedOut) finish(item?.let { attachments.list(it, report, automatic, registered) } ?: fitted)
+                                if (pendingReports.remove(saveBare) && !optedOut) {
+                                    finish(item?.let { attachments.list(it, report, automatic, registered) } ?: fitted)
+                                }
                             }
-                        if (written !== closed) written.join()
+                        if (written === closed) pendingSavedOnClose.join() else written.join()
                     }
                 }
             }
@@ -718,6 +726,7 @@ class DuckpanelClient internal constructor(
 
     fun reset() =
         change {
+            pendingReports.clear()
             queue.anonymous = UUID.randomUUID().toString()
             queue.distinct = queue.anonymous
             queue.registered = JsonObject(emptyMap())
@@ -728,6 +737,7 @@ class DuckpanelClient internal constructor(
 
     fun optOut() =
         change {
+            pendingReports.clear()
             errors.clear()
             timers.clear()
             endWindow(discard = true)
@@ -789,6 +799,12 @@ class DuckpanelClient internal constructor(
             screenListener = null
             worker.execute {
                 consentListener = null
+                try {
+                    pendingReports.forEach { it() }
+                } finally {
+                    pendingReports.clear()
+                    pendingSavedOnClose.complete(Unit)
+                }
                 endWindow()
                 closingAt = System.currentTimeMillis()
                 drain()

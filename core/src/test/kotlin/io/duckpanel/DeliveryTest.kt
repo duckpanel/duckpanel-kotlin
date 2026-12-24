@@ -50,6 +50,87 @@ class DeliveryTest {
 
     private fun JsonObject.listing() = get("\$attachments")?.jsonArray?.single()?.jsonObject
 
+    @Test fun editedScreenCannotBypassExclusion() {
+        val seen = mutableListOf<String?>()
+        val client =
+            camera(
+                options().copy(
+                    attachScreenshot = true,
+                    noScreenshotOn = listOf("Checkout"),
+                    beforeSend = { JsonObject(it + ("\$screen_name" to JsonPrimitive("redacted"))) },
+                    beforeAttachment = {
+                        seen.add(it.screenName)
+                        true
+                    },
+                ),
+            )
+        for (screen in listOf(null, "Checkout", "Home")) {
+            if (screen != null) client.screen(screen).join()
+            client.captureFatal(Exception(screen))
+            now += 2000
+        }
+        assertEquals(listOf(false, false, true), reports(client).map { it.listing() != null })
+        assertEquals(listOf<String?>("redacted"), seen)
+        assertEquals(listOf(true), masks)
+    }
+
+    @Test fun closeDuringVetoSavesBareReport() {
+        lateinit var client: DuckpanelClient
+        client =
+            camera(
+                options().copy(attachScreenshot = true, beforeAttachment = {
+                    client.close()
+                    true
+                }),
+            )
+        client.captureFatal(Exception("pending"))
+        client.close().get(10, SECONDS)
+        assertEquals(1, bodies.size)
+        val report = reports(client).single()
+        assertEquals(JsonPrimitive("pending"), report["\$error_message"])
+        assertEquals(null, report.listing())
+    }
+
+    @Test fun resetDropsPendingReport() = checkPendingDiscard { it.reset().join() }
+
+    @Test fun optOutThenInDropsPendingReport() =
+        checkPendingDiscard {
+            it.optOut().join()
+            it.optIn().join()
+        }
+
+    private fun checkPendingDiscard(change: (DuckpanelClient) -> Unit) {
+        lateinit var client: DuckpanelClient
+        client =
+            camera(
+                options().copy(attachScreenshot = true, beforeAttachment = {
+                    change(client)
+                    true
+                }),
+            )
+        client.captureFatal(Exception("old"))
+        client.track("new")
+        assertEquals(1, reports(client).size)
+    }
+
+    @Test fun fatalInfoMatchesReport() {
+        var info: AttachmentInfo? = null
+        val client =
+            camera(
+                options().copy(attachScreenshot = true, beforeAttachment = {
+                    info = it
+                    true
+                }),
+            )
+        client.captureFatal(Exception())
+        val report = reports(client).single()
+        val value = checkNotNull(info)
+        assertTrue(value.fatal)
+        assertTrue(!value.handled)
+        assertEquals(JsonPrimitive(value.fatal), report["\$fatal"])
+        assertEquals(JsonPrimitive(value.handled), report["\$handled"])
+    }
+
     @Test fun screenshotDefaultsAndEligibility() {
         val off = camera(options())
         off.captureFatal(Exception())
