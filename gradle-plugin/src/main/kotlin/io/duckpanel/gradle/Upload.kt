@@ -123,11 +123,12 @@ private fun request(
         }
         val connection = if (tls) socket.secure(host, port) else socket
         connection.use {
-            val path = uri.toASCIIString().substringAfter("://${uri.rawAuthority}").substringBefore('#')
+            val path = uri.rawPath.ifEmpty { "/" } + (uri.rawQuery?.let { "?$it" } ?: "")
             val resource = if (httpProxy && !tls) "http://$authority$path" else path
             val out = it.getOutputStream().buffered()
             val method = if (body == null) "GET" else "PUT"
-            out.send("$method $resource HTTP/1.1\r\nHost: $authority\r\nAuthorization: Bearer $key\r\nConnection: close\r\n")
+            out.send("$method $resource HTTP/1.1\r\nHost: $authority\r\nUser-Agent: duckpanel-gradle\r\n")
+            out.send("Authorization: Bearer $key\r\nConnection: close\r\n")
             if (body == null) {
                 out.send("\r\n")
             } else {

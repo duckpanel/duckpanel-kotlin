@@ -49,6 +49,7 @@ class UploadTest {
                 put(".symtab".toByteArray())
             }.array()
     private val hash = MessageDigest.getInstance("SHA-256").digest(elf).toHexString()
+    private val userAgents = mutableListOf<String?>()
     private val calls = mutableListOf<String>()
     private var state: String? = null
     private var worker = true
@@ -61,6 +62,7 @@ class UploadTest {
     private fun HttpServer.startFake() {
         createContext("/") { x ->
             x.use {
+                userAgents.add(x.requestHeaders.getFirst("User-Agent"))
                 calls.add("${x.requestMethod} ${x.requestURI}")
 
                 fun reply(
@@ -228,6 +230,7 @@ class UploadTest {
     @Test fun streams() {
         dir.resolve("lib.so").writeBytes(elf)
         runUpload()
+        assertEquals(listOf<String?>("duckpanel-gradle", "duckpanel-gradle"), userAgents)
         assertEquals(listOf("GET /v1/symbols/check?fingerprint=$hash", "PUT /v1/symbols?name=lib.so&fingerprint=$hash"), calls)
         assertContentEquals(elf, bodies.values.single())
         state = "too_large"
