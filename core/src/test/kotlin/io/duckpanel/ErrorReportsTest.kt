@@ -2,10 +2,13 @@ package io.duckpanel
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.net.InetSocketAddress
@@ -75,5 +78,58 @@ class ErrorReportsTest {
         val real = reports.capture(thrown, null, 0)!!.getValue("\$frames").jsonArray
         assertTrue(real.isNotEmpty())
         assertTrue(real.none { "column" in it.jsonObject })
+    }
+
+    private fun signal(
+        reports: ErrorReports,
+        sizes: List<Int>,
+        padding: Int = 0,
+    ): JsonObject? {
+        val modules = JsonArray(sizes.mapIndexed { i, n -> buildJsonObject { put("name", "$i" + "a".repeat(n)) } })
+        val frames =
+            JsonArray(
+                (sizes.indices.reversed().toList() + 999).map { i ->
+                    buildJsonObject {
+                        put("kind", "native")
+                        put("module", i)
+                        put("function", "x".repeat(padding))
+                    }
+                },
+            )
+        return reports.report("SIG", "fault", "signal", false, true, frames, modules, 1)
+    }
+
+    @Test fun capAndThrottleSignals() {
+        val reports = ErrorReports(DuckpanelOptions())
+        repeat(5) {
+            val report = signal(reports, List(60) { 1 })!!
+            assertEquals(50, report.getValue("\$modules").jsonArray.size)
+            assertEquals(50, report.getValue("\$frames").jsonArray.size)
+        }
+        assertTrue(signal(reports, List(60) { 1 }) == null)
+        val small = signal(ErrorReports(DuckpanelOptions()), listOf(600, 1))!!
+        assertEquals(1, small.getValue("\$frames").jsonArray.size)
+        assertEquals(1, small.getValue("\$modules").jsonArray.size)
+        val large = signal(ErrorReports(DuckpanelOptions()), List(50) { 450 })!!
+        assertTrue(
+            large
+                .getValue("\$modules")
+                .toString()
+                .encodeToByteArray()
+                .size <= 16384,
+        )
+    }
+
+    @Test fun compactModulesAfterFit() {
+        val report = signal(ErrorReports(DuckpanelOptions()), List(50) { 400 }, 1024)!!
+        val empty = JsonObject(emptyMap())
+        val fitted = fitReport(report, empty, empty)!!
+        val frames = fitted.getValue("\$frames").jsonArray
+        val modules = fitted.getValue("\$modules").jsonArray
+        assertTrue(frames.size in 1..49)
+        assertEquals(frames.size, modules.size)
+        assertEquals(JsonPrimitive(0), frames.last().jsonObject["module"])
+        assertEquals(report.getValue("\$modules").jsonArray.last(), modules.last())
+        assertTrue(fitted.toString().encodeToByteArray().size <= 65536)
     }
 }

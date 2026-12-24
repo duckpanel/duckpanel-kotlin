@@ -1,3 +1,5 @@
+@file:OptIn(DuckpanelInternal::class)
+
 package io.duckpanel
 
 import kotlinx.serialization.json.JsonElement
@@ -109,6 +111,18 @@ class Duckpanel(
         options: DuckpanelOptions,
         platformProperties: Map<String, String>,
         defaultEnvironment: String,
+    ): DuckpanelClient = init(projectKey, options, platformProperties, defaultEnvironment, null)
+
+    /** Not part of the supported API. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    @Synchronized
+    fun init(
+        projectKey: String,
+        options: DuckpanelOptions,
+        platformProperties: Map<String, String>,
+        defaultEnvironment: String,
+        platform: Platform?,
     ): DuckpanelClient {
         client?.let {
             it.duplicate()
@@ -117,7 +131,7 @@ class Duckpanel(
         val endpoint = resolveEndpoint(options.endpoint, options::warn)
         val environment = if (options.environment === defaultProduction) defaultEnvironment else options.environment
         val resolved = options.copy(endpoint = endpoint, environment = environment).also { it.requestTimeout = options.requestTimeout }
-        return DuckpanelClient(projectKey, resolved, platformProperties, sessionClock, monotonicClock).also {
+        return DuckpanelClient(projectKey, resolved, platformProperties, sessionClock, monotonicClock, platform).also {
             if (endpoint != null) client = it
         }
     }
@@ -129,6 +143,7 @@ class DuckpanelClient internal constructor(
     platformProperties: Map<String, String>,
     private val sessionClock: () -> Long,
     private val monotonicClock: () -> Double,
+    platform: Platform? = null,
 ) {
     @Volatile private var screenListener: ((String) -> Unit)? = null
 
@@ -153,7 +168,9 @@ class DuckpanelClient internal constructor(
             removeOnCancelPolicy = true
             setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
         }
+    internal val attachments = Attachments(options)
     private val storage = Storage(key, options)
+    private val launch by lazy { platform?.let { Launch(storage.attachmentDirectory.parentFile!!, it) } }
     private val transport = Transport(key, options)
     private val threshold = options.flushAt.coerceIn(1, 500)
     private val interval = options.flushInterval.coerceIn(1000, 600000)
@@ -223,6 +240,47 @@ class DuckpanelClient internal constructor(
     @JvmSynthetic
     public fun sampled(): CompletableFuture<Boolean> = inSample.thenApply { it }
 
+    /** Not part of the supported API. */
+    @DuckpanelInternal
+    @JvmSynthetic
+    fun markDebugged() {
+        submit { launch?.markDebugged() }
+    }
+
+    private fun publishContext() {
+        if (!options.captureErrors || optedOut) return
+        val target = launch ?: return
+        val fields =
+            buildJsonObject {
+                put("\$session_id", session.id)
+                auto["\$app_version"]?.let { put("\$app_version", it) }
+                options.release?.let { put("\$release", it) }
+                currentScreen?.let { put("\$screen_name", it) }
+            }
+        runCatching { target.publish(fields, errors.crumbs) }.getOrElse { Unit }
+    }
+
+    private fun recoverCrash(crash: NativeCrash): Boolean {
+        val report =
+            errors.report(
+                crash.type,
+                crash.message,
+                "signal",
+                false,
+                true,
+                crash.frames,
+                crash.modules,
+                crash.time,
+                previous = crash.context,
+            )
+                ?: return true
+        val automatic = JsonObject(auto + ("\$session_id" to JsonPrimitive(session.id)))
+        val fitted = fitReport(report, automatic, queue.registered) ?: return true
+        var saved = false
+        append("\$error", crash.time, JsonObject(fitted - "\$attachments"), defaultTtl?.eventDays(crash.time)) { saved = true }
+        return saved
+    }
+
     private fun start() {
         if (hangThreshold != options.hangThresholdMs) options.warn("duckpanel: hangThresholdMs clamped to $hangThreshold")
         if (rate != options.performanceSampleRate) options.warn("duckpanel: performanceSampleRate clamped to $rate")
@@ -244,6 +302,10 @@ class DuckpanelClient internal constructor(
             }
             if (!optedOut) queue.trim(cap)
             runCatching { attachments.recover(storage.attachmentDirectory, queue, optedOut) }.getOrElse { Unit }
+            runCatching {
+                launch?.recover(optedOut, options.captureErrors, ::recoverCrash)
+            }.onFailure { options.warn("duckpanel: cannot recover previous run") }
+            publishContext()
             if (optedOut) {
                 queue.discard()
                 save()
@@ -325,8 +387,6 @@ class DuckpanelClient internal constructor(
         }
     }
 
-    internal val attachments = Attachments(options)
-
     // Worker-owned. Removing a pending write also invalidates its caller's capture result.
     private val pendingReports = mutableSetOf<() -> Unit>()
     private val pendingSavedOnClose = CompletableFuture<Unit>()
@@ -365,7 +425,10 @@ class DuckpanelClient internal constructor(
 
                 fun finish(props: JsonObject): JsonObject {
                     errors.record("\$error", JsonObject(emptyMap()), time)
-                    return append("\$error", time, props, defaultTtl?.eventDays(time))
+                    publishContext()
+                    return append("\$error", time, props, defaultTtl?.eventDays(time)) {
+                        if (crash) launch?.let { runCatching(it::markCrash).getOrElse { options.warn("duckpanel: crash mark failed") } }
+                    }
                 }
                 if (crash) {
                     val event = finish(fitted)
@@ -434,6 +497,7 @@ class DuckpanelClient internal constructor(
                     }
                 currentScreen = screen
                 if (!optedOut) errors.screen(screen, time)
+                publishContext()
             }
         if (!screenOptedOut && name.isNotEmpty()) {
             screenListener?.let { listener -> runCatching { listener(name) }.getOrElse { Unit } }
@@ -677,6 +741,7 @@ class DuckpanelClient internal constructor(
                 caller.forEach { (key, value) -> put(key, value) }
                 fields.forEach { (key, value) -> put(key, value) }
             }
+        if (!summary) publishContext()
         if (validEvent(event, merged, options::warn)) append(event, time, merged, defaultTtl?.eventDays(time))
     }
 
@@ -698,6 +763,7 @@ class DuckpanelClient internal constructor(
         val custom = if (event.startsWith('$')) null else validTtl(ttl, time, options::warn)
         val days = listOfNotNull(defaultTtl, custom).minOfOrNull { it.eventDays(time) }
         errors.record(event, props, time)
+        publishContext()
         append(event, time, merged, days)
     }
 
@@ -706,6 +772,7 @@ class DuckpanelClient internal constructor(
         time: Long,
         merged: JsonObject,
         days: Int?,
+        onSaved: (() -> Unit)? = null,
     ): JsonObject {
         val item = wireEvent(event, time, queue.distinct, merged, days)
         queue.events.add(item)
@@ -716,13 +783,13 @@ class DuckpanelClient internal constructor(
         if (queue.events.size >= threshold) {
             queue.build(threshold)
             if (!sending) {
-                save()
+                if (save()) onSaved?.invoke()
                 pump()
                 return item
             }
         }
         if (!appended || event == "\$error") {
-            save()
+            if (save()) onSaved?.invoke()
         } else if (snapshot == null) {
             snapshot = worker.schedule({ save() }, 100, MILLISECONDS)
         }
@@ -776,6 +843,8 @@ class DuckpanelClient internal constructor(
             queue.registered = JsonObject(emptyMap())
             errors.clear()
             session = Session()
+            launch?.clear()
+            publishContext()
             save()
         }
 
@@ -784,6 +853,7 @@ class DuckpanelClient internal constructor(
             pendingReports.clear()
             clearUploads()
             errors.clear()
+            launch?.clear()
             timers.clear()
             endWindow(discard = true)
             queue.choice = true
@@ -797,10 +867,12 @@ class DuckpanelClient internal constructor(
     fun optIn() =
         change {
             errors.clear()
+            if (optedOut) launch?.let { runCatching(it::begin).getOrElse { Unit } }
             queue.choice = false
             screenOptedOut = optedOut
             save()
             notifyConsent()
+            publishContext()
         }
 
     fun hasOptedOut(): CompletableFuture<Boolean> {
@@ -810,7 +882,10 @@ class DuckpanelClient internal constructor(
 
     /** Record foreground activity even when no event accompanies the transition. */
     fun foreground() {
-        submit { session.at(sessionClock()) }
+        submit {
+            session.at(sessionClock())
+            publishContext()
+        }
     }
 
     /** Wait for local persistence only. HTTP runs independently on the transport thread. */
@@ -859,10 +934,10 @@ class DuckpanelClient internal constructor(
         return closed
     }
 
-    private fun save() {
+    private fun save(): Boolean {
         snapshot?.cancel(false)
         snapshot = null
-        runCatching { storage.save(queue) }.onFailure { options.warn("duckpanel: unable to save state") }
+        return runCatching { storage.save(queue) }.onFailure { options.warn("duckpanel: unable to save state") }.isSuccess
     }
 
     private fun drain() {
@@ -958,7 +1033,8 @@ class DuckpanelClient internal constructor(
 }
 
 internal class Session {
-    private var id = UUID.randomUUID().toString()
+    var id = UUID.randomUUID().toString()
+        private set
     private var last: Long? = null
 
     fun at(time: Long): String {

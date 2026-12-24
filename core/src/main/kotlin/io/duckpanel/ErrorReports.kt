@@ -1,9 +1,11 @@
 package io.duckpanel
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
 private const val REPORT_BYTES = 65536
@@ -33,6 +35,8 @@ internal class ErrorReports(
     private val options: DuckpanelOptions,
 ) {
     private val trail = ArrayDeque<JsonObject>()
+
+    val crumbs: Collection<JsonObject> get() = trail
 
     private class Window {
         val times = ArrayDeque<Long>()
@@ -86,24 +90,47 @@ internal class ErrorReports(
         time: Long,
         fatal: Boolean = false,
         screen: String? = null,
+    ): JsonObject? =
+        report(
+            error.javaClass.simpleName.ifEmpty { error.javaClass.name },
+            error.message.orEmpty(),
+            "exception",
+            !fatal,
+            fatal,
+            JsonArray(error.stackTrace.take(100).map(::frame)),
+            null,
+            time,
+            context,
+            screen,
+        )
+
+    fun report(
+        type: String,
+        message: String,
+        mechanism: String,
+        handled: Boolean,
+        fatal: Boolean,
+        stack: JsonArray,
+        modules: JsonArray?,
+        time: Long,
+        context: JsonObject? = null,
+        screen: String? = null,
+        previous: JsonObject? = null,
     ): JsonObject? {
         val report =
             buildJsonObject {
-                put(
-                    "\$error_type",
-                    error.javaClass.simpleName
-                        .ifEmpty { error.javaClass.name }
-                        .capped(),
-                )
-                put("\$error_message", error.message.orEmpty().capped(8192))
-                put("\$handled", !fatal)
+                put("\$error_type", type.capped())
+                put("\$error_message", message.capped(8192))
+                put("\$handled", handled)
                 put("\$fatal", fatal)
-                put("\$mechanism", "exception")
-                put("\$frames", JsonArray(error.stackTrace.take(100).map(::frame)))
-                put("\$trail", JsonArray(trail.toList()))
+                put("\$mechanism", mechanism)
+                put("\$frames", stack)
+                if (modules != null) put("\$modules", modules)
+                put("\$trail", JsonArray(previous?.objects("\$trail") ?: trail.toList()))
                 put("\$environment", options.environment.ifEmpty { "production" }.capped())
                 options.release?.takeIf { it.isNotEmpty() }?.let { put("\$release", it.capped()) }
                 if (screen != null) put("\$screen_name", screen)
+                previous?.forEach { (key, value) -> if (key in crashFields && value is JsonPrimitive && value.isString) put(key, value) }
                 if (context != null) put("\$context", context)
             }
         val hook = options.beforeSend
@@ -141,7 +168,11 @@ internal class ErrorReports(
             options.warn("duckpanel: non-finite number in edited error report, ignored")
             return null
         }
-        val top = frames.firstOrNull { it["in_app"] == JsonPrimitive(true) }
+        if (modules != null) {
+            fields.remove("\$attachments")
+            compactModules(fields)
+        }
+        val top = JsonObject(fields).objects("\$frames").firstOrNull { it["in_app"] == JsonPrimitive(true) }
         val key = listOf(fields["\$error_type"], fields["\$error_message"], top)
         if (key !in windows && windows.size >= 1000) {
             windows.values.removeAll { time - it.times.last() >= 60000 }
@@ -158,6 +189,36 @@ internal class ErrorReports(
         window.repeats = 0
         return JsonObject(fields)
     }
+}
+
+private fun compactModules(fields: MutableMap<String, JsonElement>) {
+    val frames = JsonObject(fields).objects("\$frames")
+
+    fun index(frame: JsonObject) = (frame["module"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+    val used = frames.mapNotNull(::index).toSet()
+    val indexes = mutableMapOf<Int, Int>()
+    val modules = mutableListOf<JsonObject>()
+    var bytes = 2
+    (fields["\$modules"] as? JsonArray).orEmpty().forEachIndexed { i, item ->
+        if (item is JsonObject && i in used && modules.size < 50) {
+            val size = item.bytes()
+            val total = bytes + size + if (modules.isEmpty()) 0 else 1
+            if (size <= 512 && total <= 16384) {
+                indexes[i] = modules.size
+                modules.add(item)
+                bytes = total
+            }
+        }
+    }
+    fields["\$modules"] = JsonArray(modules)
+    fields["\$frames"] =
+        JsonArray(
+            frames.mapNotNull { frame ->
+                if (frame["kind"] != JsonPrimitive("native") && frame["kind"] != JsonPrimitive("dotnet")) return@mapNotNull frame
+                val mapped = indexes[index(frame)] ?: return@mapNotNull null
+                JsonObject(frame + ("module" to JsonPrimitive(mapped)))
+            },
+        )
 }
 
 // Count the actual merged JSON, including escaping and separators.
@@ -177,6 +238,10 @@ internal fun fitReport(
             size -= removed.bytes() + if (items.isEmpty()) 0 else 1
         }
         fields[key] = JsonArray(items)
+    }
+    if ("\$modules" in fields) {
+        compactModules(fields)
+        size = JsonObject(fields).bytes()
     }
     if (size > REPORT_BYTES) fields.remove("\$context")
     return JsonObject(fields).takeIf { it.bytes() <= REPORT_BYTES }
