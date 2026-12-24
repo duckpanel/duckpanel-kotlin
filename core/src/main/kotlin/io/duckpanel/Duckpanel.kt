@@ -958,6 +958,7 @@ class DuckpanelClient internal constructor(
             session = Session()
             pendingHang = null
             launch?.clear()
+            if (!optedOut) launch?.let { runCatching(it::begin).getOrElse { Unit } }
             runCatching<Unit> { resetListener?.invoke() }.getOrElse { Unit }
             publishContext()
             save()

@@ -175,12 +175,45 @@ class LaunchTest {
 
     @Test fun deleteOnResetAndOptOut() {
         val client = start()
-        for (reset in listOf(true, false)) {
-            files.forEach { dir.resolve(it).writeText("{}") }
-            if (reset) client.reset().join() else client.optOut().join()
-            assertTrue(files.none { dir.resolve(it).exists() })
-        }
+        files.forEach { dir.resolve(it).writeText("{}") }
+        client.reset().join()
+        assertTrue(files.drop(1).none { dir.resolve(it).exists() })
+        assertEquals(JsonPrimitive(42), read("run.json")["pid"])
+        files.forEach { dir.resolve(it).writeText("{}") }
+        client.optOut().join()
+        assertTrue(files.none { dir.resolve(it).exists() })
+        client.reset().join()
+        assertFalse(dir.resolve("run.json").exists())
         client.close().join()
+    }
+
+    @Test fun nativeCrashAfterReset() {
+        start().also { it.reset().join() }.close().join()
+        val fake = Fake(43)
+        start(fake).close().join()
+        assertEquals(listOf(42), fake.reads)
+        val event = fake.saved!!.single().jsonObject
+        assertEquals(JsonPrimitive("SIG"), event.getValue("props").jsonObject["\$error_type"])
+    }
+
+    @Test fun exitAfterReset() {
+        start().also { it.reset().join() }.close().join()
+        val fake = Fake(43, native = false, exit = ExitRecord("anr", "ANR", "blocked", 123))
+        start(fake).close().join()
+        assertEquals(42, fake.exits.single().first)
+        val event = fake.saved!!.single().jsonObject
+        assertEquals(JsonPrimitive("ANR"), event.getValue("props").jsonObject["\$error_type"])
+    }
+
+    @Test fun hangAfterReset() {
+        val client = start()
+        client.reset().join()
+        client.hangStack(stack)
+        client.close().join()
+        val fake = Fake(43, native = false)
+        start(fake).close().join()
+        val event = fake.saved!!.single().jsonObject
+        assertEquals(JsonPrimitive("Hang"), event.getValue("props").jsonObject["\$error_type"])
     }
 
     @Test fun contextChangesOnlyWithState() {
