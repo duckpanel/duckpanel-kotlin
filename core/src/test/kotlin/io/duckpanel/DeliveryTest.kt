@@ -22,7 +22,171 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
+@OptIn(DuckpanelInternal::class)
 class DeliveryTest {
+    private var now = 0.0
+    private val masks = mutableListOf<Boolean>()
+    private var shot: Screenshot? = Screenshot("image/png") { ByteArray(42) }
+
+    private fun camera(opts: DuckpanelOptions = options().copy(attachScreenshot = true)): DuckpanelClient {
+        val client = Duckpanel(monotonicClock = { now }).init("a&b", opts)
+        client.attachmentSource(
+            object : AttachmentSource {
+                override fun screenshot(mask: Boolean): Screenshot? {
+                    masks.add(mask)
+                    return shot
+                }
+
+                override fun log(): List<String>? = null
+            },
+        )
+        return client
+    }
+
+    private fun reports(client: DuckpanelClient): List<JsonObject> {
+        client.close().get(10, SECONDS)
+        return batch().getValue("events").jsonArray.map { it.jsonObject.getValue("props").jsonObject }
+    }
+
+    private fun JsonObject.listing() = get("\$attachments")?.jsonArray?.single()?.jsonObject
+
+    @Test fun screenshotDefaultsAndEligibility() {
+        val off = camera(options())
+        off.captureFatal(Exception())
+        assertEquals(null, reports(off).single().listing())
+        val client = camera()
+        client.captureError(Exception())
+        client.captureFatal(Exception())
+        val sent = reports(client)
+        assertEquals(null, sent.first().listing())
+        val item = checkNotNull(sent.last().listing())
+        assertEquals(JsonPrimitive("screenshot"), item["kind"])
+        assertEquals(JsonPrimitive(42), item["bytes"])
+        val id = java.util.UUID.fromString(item.getValue("id").jsonPrimitive.content)
+        assertEquals(4, id.version())
+        assertEquals(2, id.variant())
+        assertEquals(listOf(true), masks)
+    }
+
+    @Test fun handledAndMaskOverride() {
+        val client = camera(options().copy(attachScreenshot = true, attachOn = AttachOn.ALL, mask = false))
+        client.captureError(Exception())
+        assertTrue(reports(client).single().listing() != null)
+        assertEquals(listOf(false), masks)
+    }
+
+    @Test fun finalReportAndCallingThread() {
+        lateinit var client: DuckpanelClient
+        var info: AttachmentInfo? = null
+        var thread: Thread? = null
+        var index = 0
+        client =
+            camera(
+                options().copy(attachScreenshot = true, beforeSend = {
+                    client.captureError(Exception())
+                    when (index++) {
+                        0 -> null
+                        1 -> JsonObject(it + ("\$mechanism" to JsonPrimitive("hang")))
+                        2 -> JsonObject(it + ("\$handled" to JsonPrimitive("false")))
+                        else -> JsonObject(it + mapOf("\$handled" to JsonPrimitive(false), "\$error_type" to JsonPrimitive("edited")))
+                    }
+                }, beforeAttachment = {
+                    info = it
+                    thread = Thread.currentThread()
+                    true
+                }),
+            )
+        client.screen("Home").join()
+        repeat(4) { client.captureError(Exception()) }
+        val sent = reports(client)
+        assertEquals(listOf(false, false, true), sent.map { it.listing() != null })
+        assertEquals(listOf(true), masks)
+        assertEquals(Thread.currentThread(), thread)
+        val value = checkNotNull(info)
+        assertEquals("screenshot", value.kind)
+        assertEquals(null, value.lines)
+        assertEquals("Home", value.screenName)
+        assertEquals("edited", value.errorType)
+        assertEquals(false, value.handled)
+        assertEquals(false, value.fatal)
+    }
+
+    @Test fun slotTakenBeforeVeto() {
+        var calls = 0
+        val client =
+            camera(
+                options().copy(attachScreenshot = true, beforeAttachment = {
+                    when (++calls) {
+                        1 -> false
+                        2 -> error("veto")
+                        else -> true
+                    }
+                }),
+            )
+        for (ms in listOf(0, 1999, 2000, 4000)) {
+            now = ms.toDouble()
+            client.captureFatal(Exception())
+        }
+        assertEquals(listOf(false, false, false, true), reports(client).map { it.listing() != null })
+        assertEquals(listOf(true), masks)
+        assertEquals(3, calls)
+    }
+
+    @Test fun excludedScreens() {
+        val client = camera(options().copy(attachScreenshot = true, noScreenshotOn = listOf("Checkout", "/settings/*")))
+        val cases =
+            listOf(
+                null to false,
+                "Checkout" to false,
+                "checkout" to true,
+                "Checkout2" to true,
+                "/settings/profile" to false,
+                "/settings/a/b" to false,
+                "/settings/" to false,
+                "/settings" to true,
+                "Home" to true,
+            )
+        for ((screen, _) in cases) {
+            if (screen != null) client.screen(screen).join()
+            client.captureFatal(Exception(screen))
+            now += 2000
+        }
+        assertEquals(cases.map { it.second }, reports(client).map { it.listing() != null })
+        assertEquals(4, masks.size)
+    }
+
+    @Test fun unavailableAndOversize() {
+        val client = camera()
+        shot = null
+        client.captureFatal(Exception())
+        val retries = mutableListOf<Boolean>()
+        for (size in listOf(307201, 307200)) {
+            now += 2000
+            shot =
+                Screenshot("image/jpeg") { retry ->
+                    retries.add(retry)
+                    ByteArray(if (retry) size else 307201)
+                }
+            client.captureFatal(Exception())
+        }
+        assertEquals(listOf(null, null, JsonPrimitive(307200)), reports(client).map { it.listing()?.get("bytes") })
+        assertEquals(listOf(false, true, false, true), retries)
+    }
+
+    @Test fun heldLimits() {
+        val client = camera()
+        repeat(11) {
+            client.captureFatal(Exception(it.toString()))
+            now += 2000
+        }
+        assertEquals(10, reports(client).count { it.listing() != null })
+        assertEquals(10, masks.size)
+        val attachments = Attachments(options())
+        attachments.held["id"] = HeldAttachment("screenshot", "image/jpeg", ByteArray(5242879), 0)
+        assertTrue(attachments.canHold(1))
+        assertTrue(!attachments.canHold(2))
+    }
+
     @TempDir lateinit var dir: Path
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val bodies = LinkedBlockingQueue<ByteArray>()

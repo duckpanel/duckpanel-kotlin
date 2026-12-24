@@ -2,12 +2,16 @@
 
 package io.duckpanel.conformance
 
+import io.duckpanel.AttachOn
+import io.duckpanel.AttachmentInfo
+import io.duckpanel.AttachmentSource
 import io.duckpanel.Duckpanel
 import io.duckpanel.DuckpanelInternal
 import io.duckpanel.DuckpanelOptions
 import io.duckpanel.PerformanceOptions
 import io.duckpanel.SDK_NAME
 import io.duckpanel.SDK_VERSION
+import io.duckpanel.Screenshot
 import io.duckpanel.endpointName
 import io.duckpanel.resolveEndpoint
 import io.duckpanel.routeName
@@ -95,6 +99,43 @@ private fun warning(line: String) = println(buildJsonObject { put("warning", lin
 
 private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
 
+private fun testAttachment(info: AttachmentInfo): Boolean {
+    val lines = info.lines ?: return false
+    val summary =
+        buildJsonObject {
+            put("kind", info.kind)
+            put("screen_name", info.screenName)
+            put("error_type", info.errorType)
+            put("handled", info.handled)
+            put("fatal", info.fatal)
+            put("count", lines.size)
+        }
+    lines.clear()
+    lines.add(summary.toString())
+    return true
+}
+
+private var marked = false
+
+private class FakeSource(
+    private val command: JsonObject,
+) : AttachmentSource {
+    override fun screenshot(mask: Boolean): Screenshot? {
+        if (marked || (mask && command["masking"] == JsonPrimitive("unavailable"))) return null
+        val shot = command["screenshot"] as? JsonObject ?: return null
+        return Screenshot("image/${shot.text("format")}") { retry ->
+            val key = if (retry) "reencoded_bytes" else "bytes"
+            shot[key]
+                ?.takeUnless { it == JsonNull }
+                ?.jsonPrimitive
+                ?.int
+                ?.let { ByteArray(it) }
+        }
+    }
+
+    override fun log() = (command["log"] as? kotlinx.serialization.json.JsonArray)?.map { it.jsonPrimitive.content }
+}
+
 private fun JsonObject.options(): DuckpanelOptions {
     val defaults = DuckpanelOptions(get("endpoint")?.takeUnless { it == JsonNull }?.jsonPrimitive?.content)
     val performance = get("performance")?.jsonObject
@@ -129,6 +170,12 @@ private fun JsonObject.options(): DuckpanelOptions {
             } else {
                 null
             },
+        attachScreenshot = get("attach_screenshot")?.jsonPrimitive?.boolean ?: false,
+        attachLogs = get("attach_logs")?.jsonPrimitive?.boolean ?: false,
+        attachOn = if (get("attach_on") == JsonPrimitive("all")) AttachOn.ALL else AttachOn.UNHANDLED,
+        noScreenshotOn = get("no_screenshot_on")?.jsonArray.orEmpty().map { it.jsonPrimitive.content },
+        mask = get("mask")?.jsonPrimitive?.boolean ?: true,
+        beforeAttachment = if (get("before_attachment") == JsonPrimitive("test")) ::testAttachment else null,
         logger = ::warning,
         flushAt = get("flush_at")?.jsonPrimitive?.int ?: defaults.flushAt,
         flushInterval = get("flush_interval_ms")?.jsonPrimitive?.long ?: defaults.flushInterval,
@@ -167,6 +214,8 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
     val client = currentClient(::warning) ?: return JsonNull
     val props = command["props"]?.jsonObject ?: JsonObject(emptyMap())
     when (cmd) {
+        "attachment_source" -> client.attachmentSource(FakeSource(command))
+        "mark_no_capture" -> marked = command.getValue("on").jsonPrimitive.boolean
         "perf_start" -> client.recordAppStart(command.getValue("duration_ms").jsonPrimitive.double, command.text("kind"))
         "perf_screen" -> client.recordScreenLoad(command.getValue("duration_ms").jsonPrimitive.double)
         "perf_hang" -> client.recordHang(command.getValue("duration_ms").jsonPrimitive.double)

@@ -46,6 +46,12 @@ data class DuckpanelOptions(
     val performanceSampleRate: Double = 1.0,
     val hangThresholdMs: Long = 500,
     val networkName: ((url: String, method: String, name: String) -> String?)? = null,
+    val attachScreenshot: Boolean = false,
+    val attachLogs: Boolean = false,
+    val attachOn: AttachOn = AttachOn.UNHANDLED,
+    val noScreenshotOn: List<String> = emptyList(),
+    val mask: Boolean = true,
+    val beforeAttachment: ((AttachmentInfo) -> Boolean)? = null,
     val logger: (String) -> Unit = { System.err.println(it) },
 ) {
     internal var requestTimeout = 30000L
@@ -289,6 +295,14 @@ class DuckpanelClient internal constructor(
     /** Platform crash handlers call this before delegating. Waits for local persistence only. */
     fun captureFatal(throwable: Throwable) = capture(throwable, null, true)
 
+    private val attachments = Attachments(options)
+
+    @DuckpanelInternal
+    @JvmSynthetic
+    fun attachmentSource(source: AttachmentSource?) {
+        attachments.source = source
+    }
+
     private fun capture(
         throwable: Throwable?,
         context: JsonObject?,
@@ -296,6 +310,8 @@ class DuckpanelClient internal constructor(
     ) {
         if (Thread.currentThread() === workerThread) return
         val time = System.currentTimeMillis()
+        val now = monotonicClock()
+        var pending: (() -> Unit)? = null
         val saved =
             change {
                 if (optedOut) return@change
@@ -310,11 +326,28 @@ class DuckpanelClient internal constructor(
                     options.warn("duckpanel: error report exceeds 64 KiB, ignored")
                     return@change
                 }
-                // Keep the breadcrumb without nesting previous reports and their trails.
-                errors.record("\$error", JsonObject(emptyMap()), time)
-                append("\$error", time, fitted, defaultTtl?.eventDays(time))
+                val registered = queue.registered
+
+                fun finish(props: JsonObject) {
+                    errors.record("\$error", JsonObject(emptyMap()), time)
+                    append("\$error", time, props, defaultTtl?.eventDays(time))
+                }
+                val plan = attachments.plan(fitted, now)
+                if (plan == null) {
+                    finish(fitted)
+                } else {
+                    pending = {
+                        val item = attachments.capture(plan, time)
+                        val written =
+                            change {
+                                if (!optedOut) finish(item?.let { attachments.list(it, report, automatic, registered) } ?: fitted)
+                            }
+                        if (written !== closed) written.join()
+                    }
+                }
             }
         if (saved !== closed) saved.join()
+        pending?.invoke()
     }
 
     private fun change(action: () -> Unit): CompletableFuture<Unit> {
