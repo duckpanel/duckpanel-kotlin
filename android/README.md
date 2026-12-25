@@ -80,6 +80,19 @@ See [endpoint rules](../README.md#self-hosting).
   platform and OS, OS release, device model and screen size in dp (width
   x height, e.g. `360x800`). `appVersion` overrides the package's
   `versionName`. Without either, the SDK omits `$app_version`.
+- Every event, including `$error`, defaults to `$release` formatted as
+  `<versionName> (<versionCode>)` using `longVersionCode` on API 28 and later.
+  Without an app version there is no default. A nonempty `release` overrides it.
+  Set `updateId` to a nonempty string to include `$update_id`. Debuggable
+  builds default to `$environment` set to `development` on every event.
+  Production builds omit the field by default. Set `environment` to override.
+- The first queued event after 30 idle minutes or a reset starts a new
+  session with `$session_start: true`, just like the first event at launch.
+  Summaries and reports about previous runs never carry this flag.
+- Use `analytics.group("workspace", "w42")` to include the account in
+  `$groups` on ordinary events and errors across launches. See
+  [Accounts](../README.md#accounts) for updates and removal. Reports about
+  earlier runs use the accounts and build details saved with those runs.
 - Android stores state per project under `filesDir/duckpanel`, overriding
   `storageDirectory`. Each accepted `track` waits for a disk write to an
   append-only journal so events can survive process death. The SDK worker
@@ -90,6 +103,26 @@ See [endpoint rules](../README.md#self-hosting).
   `maxQueuedEvents = 10000`. Use `ttl` for an optional event lifetime.
   On process lifecycle `ON_STOP`, the SDK waits for a local save and starts
   an asynchronous flush. Network delivery runs off the main thread.
+
+## Rage taps
+
+By default, Duckpanel reports three or more taps within 30 dp of the first
+tap when each follows the previous tap within one second. After a second
+without another tap, it sends one `$frustration` event with `$kind` set to
+`rage_click`. It includes the tap count (`$count`), position (`$x` and `$y`
+in thousandths), current `$screen_name` when available and `$target` (the
+view class name plus `#` and the resource entry name when available, such
+as `Button#save`). It excludes super properties and `$groups`.
+
+Duckpanel skips drags, multi-touch gestures, text editors and `TextView`
+instances with selected text. Call `Duckpanel.noFrustration(view)` to
+exclude a view and its descendants. Pass `false` as the second argument
+to clear the mark. A tap on a Compose UI reports `AndroidComposeView`
+without an ID, and `noFrustration` cannot mark a composable.
+
+Duckpanel sends at most 10 reports per session and one per target every
+five seconds. Opting out stops collection. To disable rage taps alone,
+pass `DuckpanelOptions(frustration = false)` at initialization.
 
 ## Performance
 
@@ -117,6 +150,9 @@ capture on, a freeze reaching `hangErrorMs` can also send a
 On Activity creation or resume, Duckpanel uses the Activity class's simple
 name when it changes. Rotation and returning to the same Activity add no
 breadcrumb. A manual `analytics.screen()` name lasts until the Activity changes.
+
+Ordinary events include this name as `$screen_name` unless you override it
+in the event properties.
 
 For Jetpack Navigation or Compose Navigation, register a listener yourself.
 A Compose app with one Activity should add this, or every screen is the

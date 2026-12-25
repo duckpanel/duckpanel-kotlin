@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Android events without a `release` option now carry `$release` "<versionName> (<versionCode>)", $error included.
+- Debuggable Android builds now send `$environment` "development" on every event (was only on errors).
+- DuckpanelOptions gains `updateId` and `frustration` just before `logger`. Kotlin callers using named arguments or a trailing logger lambda need no change; code passing every argument by position, and Java code calling the full constructor, must add the two arguments before `logger`. Recompile code built against the previous version.
+- Set `release`, `updateId` and a non-production `environment` to include `$release`, `$update_id` and `$environment` on every event. Reports about earlier runs use that run's build details and accounts.
+- `group(type, id)` remembers up to five accounts across launches and adds `$groups` to ordinary events and errors. Pass properties to update an account, or a null ID to forget it.
+- The first event in each session carries `$session_start: true`. Ordinary events now include `$screen_name` when a screen is set.
+- Android reports rage taps as `$frustration` by default. Use `Duckpanel.noFrustration(view)` to exclude a view and its descendants or set `frustration = false` to disable reporting.
+- `track` now refuses `$group_set` and `$frustration`. Both `track` and `register` warn and drop reserved properties (`$session_start`, `$groups`, `$referrer_host`, `$utm_source`, `$utm_medium`, `$utm_campaign`, `$utm_term` and `$utm_content`).
+
 - **Notable: On Android, error capture is now on by default**: uncaught exceptions, native crashes, hang errors, ANRs and exit reports are sent without setting an option. To keep the old behaviour, pass `DuckpanelOptions(captureErrors = false)`. Screenshots and logs stay off by default.
 - **Notable: the Android library now contains a small native library**. Stripped sizes are 17,632 bytes for arm64-v8a, 11,496 for armeabi-v7a, 13,756 for x86 and 15,168 for x86_64. Use `packaging { jniLibs { excludes += "**/libduckpanel.so" } }` inside `android` to omit it. Without it, native crash stacks are available only on Android 12 and later.
 - Android API 24 and later can record native crashes with a signal handler and report them on the next launch. Reports include native frames (full frame-pointer stack on arm64; return addresses signed by arm64 pointer authentication are stripped on the device), modules, ELF build IDs and the newest breadcrumbs that fit in about 12 KiB of context. Native crashes were checked on arm64 emulators with API 30 and API 37 only; API 24–29, API 31–36 and real devices are untested.

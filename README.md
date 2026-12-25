@@ -53,6 +53,14 @@ client.track("document_opened", buildJsonObject { put("format", "csv") })
 
 The `track` future completes after the local save attempt. The client batches and retries delivery. Use `client.flush()` to start sending pending events. At shutdown, wait for `client.close().join()` off the UI thread.
 
+### Session and build details
+
+The first event queued in each session carries `$session_start: true`. A new session starts after 30 idle minutes or a call to `reset()`. Summaries and reports about earlier runs never get this flag.
+
+Pass `DuckpanelOptions(release = "2.1", updateId = "patch-3", environment = "staging")` to label every event, including errors, performance events and summaries. Nonempty labels set `$release` and `$update_id`. The SDK adds `$environment` outside production. Event properties can override these fields. Android defaults to `<versionName> (<versionCode>)` when the app version is available. Reports about earlier runs use the build details and accounts saved with those runs.
+
+The SDK reserves `$session_start`, `$groups`, `$referrer_host`, `$utm_source`, `$utm_medium`, `$utm_campaign`, `$utm_term` and `$utm_content`. It drops these properties with a warning in `track` and `register` and silently skips them in saved super properties. Calling `track` with the event name `$group_set` or `$frustration` also warns and sends nothing.
+
 ## Self-hosting
 
 Pass an absolute HTTP or HTTPS base URL as `endpoint`. The SDK never reads
@@ -86,6 +94,20 @@ back to hosted ingest. Call `init` again with a valid endpoint and use the retur
 Call `client.identify(userId)` at sign-in and `client.reset()` at sign-out.
 Use `client.optOut()` to stop collection and clear pending events. Read the saved choice with `client.hasOptedOut().thenAccept { optedOut -> println(optedOut) }`. Call `client.optIn()` to resume.
 
+## Accounts
+
+Call `client.group(type, id)` to remember one account per type across launches. Pass an optional JSON object to update the account as well.
+
+```kotlin
+client.group("workspace", "w42", buildJsonObject { put("plan", "team") })
+client.track("document_shared")
+client.group("workspace", null) // Forget this workspace.
+```
+
+The example queues a `$group_set` event with `$group_type`, `$group_id` and `$set`. Ordinary events and `$error` include a `$groups` map of remembered types to IDs while any are set. Performance events, summaries and rage taps omit it.
+
+Use up to five types matching `[a-z0-9_]{1,40}` and nonempty IDs of at most 255 characters. Invalid calls warn without changing accounts or sending an event. `reset()` clears all accounts. Opting out keeps them and ignores new `group` calls until you opt back in.
+
 ## Event lifetime
 
 To set a three-month default, pass `DuckpanelOptions(ttl = buildJsonObject { put("months", 3) })` as the second argument to `init`. Use whole months, weeks or days totaling 1–3650 days. Months follow the UTC calendar. The shorter of the default and event lifetimes wins.
@@ -109,7 +131,9 @@ The SDK measures elapsed time in whole milliseconds on a monotonic clock. It dro
 
 ## Screens
 
-Call `client.screen(name)` when the screen changes. Error reports include the current name as `$screen_name`. The SDK sends names as given, so keep IDs out of them. It shortens names longer than 200 characters and ignores empty names.
+Call `client.screen(name)` when the screen changes. While a screen is set, error reports and ordinary events (`track`, `$identify`, `$set`, `$set_once`, `$add` and `$group_set`) include its name as `$screen_name`. Event properties can override it. Performance events keep their own screen fields. The SDK sends names as given, so keep IDs out of them. It shortens names longer than 200 characters and ignores empty names.
+
+Android reports [rage taps](android/README.md#rage-taps) by default. Use `Duckpanel.noFrustration(view)` from the Android entry point to exclude a view or `DuckpanelOptions(frustration = false)` to disable reporting.
 
 ## Performance options
 
