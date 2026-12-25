@@ -82,10 +82,11 @@ See [endpoint rules](../README.md#self-hosting).
   `versionName`. Without either, the SDK omits `$app_version`.
 - Every event, including `$error`, defaults to `$release` formatted as
   `<versionName> (<versionCode>)` using `longVersionCode` on API 28 and later.
-  Without an app version there is no default. A nonempty `release` overrides it.
+  Without an app version there is no default. A nonblank `release` overrides it.
   Set `updateId` to a nonempty string to include `$update_id`. Debuggable
   builds default to `$environment` set to `development` on every event.
-  Production builds omit the field by default. Set `environment` to override.
+  By default, production builds omit `$environment` on ordinary and performance
+  events but include it as `production` on `$error`. Set `environment` to override.
 - The first queued event after 30 idle minutes or a reset starts a new
   session with `$session_start: true`, just like the first event at launch.
   Summaries and reports about previous runs never carry this flag.
@@ -111,14 +112,16 @@ tap when each follows the previous tap within one second. After a second
 without another tap, it sends one `$frustration` event with `$kind` set to
 `rage_click`. It includes the tap count (`$count`), position (`$x` and `$y`
 in thousandths), current `$screen_name` when available and `$target` (the
-view class name plus `#` and the resource entry name when available, such
-as `Button#save`). It excludes super properties and `$groups`.
+fully qualified view class name plus `#` and the resource entry name when
+available, such as `android.widget.Button#save`). It excludes super properties
+and `$groups`.
 
 Duckpanel skips drags, multi-touch gestures, text editors and `TextView`
 instances with selected text. Call `Duckpanel.noFrustration(view)` to
 exclude a view and its descendants. Pass `false` as the second argument
-to clear the mark. A tap on a Compose UI reports `AndroidComposeView`
-without an ID, and `noFrustration` cannot mark a composable.
+to clear the mark. A tap on a Compose UI reports
+`androidx.compose.ui.platform.AndroidComposeView` without an ID, and
+`noFrustration` cannot mark a composable.
 
 Duckpanel sends at most 10 reports per session and one per target every
 five seconds. Opting out stops collection. To disable rage taps alone,

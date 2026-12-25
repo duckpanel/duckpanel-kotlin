@@ -57,7 +57,7 @@ The `track` future completes after the local save attempt. The client batches an
 
 The first event queued in each session carries `$session_start: true`. A new session starts after 30 idle minutes or a call to `reset()`. Summaries and reports about earlier runs never get this flag.
 
-Pass `DuckpanelOptions(release = "2.1", updateId = "patch-3", environment = "staging")` to label every event, including errors, performance events and summaries. Nonempty labels set `$release` and `$update_id`. The SDK adds `$environment` outside production. Event properties can override these fields. Android defaults to `<versionName> (<versionCode>)` when the app version is available. Reports about earlier runs use the build details and accounts saved with those runs.
+Pass `DuckpanelOptions(release = "2.1", updateId = "patch-3", environment = "staging")` to label every event, including errors, performance events and summaries. Nonempty labels set `$release` and `$update_id`. Error reports include `$environment` even in production. Other events include it only outside production. Event properties can override these fields. Android defaults to `<versionName> (<versionCode>)` when the app version is available. Reports about earlier runs use the build details and accounts saved with those runs.
 
 The SDK reserves `$session_start`, `$groups`, `$referrer_host`, `$utm_source`, `$utm_medium`, `$utm_campaign`, `$utm_term` and `$utm_content`. It drops these properties with a warning in `track` and `register` and silently skips them in saved super properties. Calling `track` with the event name `$group_set` or `$frustration` also warns and sends nothing.
 
