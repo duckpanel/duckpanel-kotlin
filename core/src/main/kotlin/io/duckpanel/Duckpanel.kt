@@ -326,7 +326,7 @@ class DuckpanelClient internal constructor(
         val automatic = JsonObject(if (run == null) auto + ("\$session_id" to JsonPrimitive(session.id)) else auto - "\$app_version")
         val fitted = fitReport(report, automatic, queue.registered) ?: return true
         var saved = false
-        append("\$error", time, JsonObject(fitted - "\$attachments"), defaultTtl?.eventDays(time)) { saved = true }
+        append("\$error", time, JsonObject(fitted - "\$attachments"), defaultTtl?.eventDays(time), mark = run == null) { saved = true }
         return saved
     }
 
@@ -345,6 +345,7 @@ class DuckpanelClient internal constructor(
                         options.warn("duckpanel: cannot read state, starting empty")
                         DeliveryQueue()
                     }
+                queue.registered = JsonObject(queue.registered - RESERVED_PROPERTIES)
                 screenOptedOut = optedOut
                 inSample.complete(queue.sample < rate)
             } finally {
@@ -401,7 +402,7 @@ class DuckpanelClient internal constructor(
         ttl: JsonElement? = null,
     ): CompletableFuture<Unit> {
         val time = System.currentTimeMillis()
-        val saved = change { enqueue(event, props, ttl, time) }
+        val saved = change { enqueue(event, callerProperties(props), ttl, time) }
         if (Thread.currentThread() !== workerThread && saved !== closed) saved.join()
         return saved
     }
@@ -487,7 +488,7 @@ class DuckpanelClient internal constructor(
                 fun finish(props: JsonObject): JsonObject {
                     errors.record("\$error", JsonObject(emptyMap()), time)
                     publishContext()
-                    return append("\$error", time, props, defaultTtl?.eventDays(time)) {
+                    return append("\$error", time, props, defaultTtl?.eventDays(time), mark = true) {
                         if (crash) launch?.let { runCatching(it::markCrash).getOrElse { options.warn("duckpanel: crash mark failed") } }
                     }
                 }
@@ -882,7 +883,7 @@ class DuckpanelClient internal constructor(
                 fields.forEach { (key, value) -> put(key, value) }
             }
         if (!summary) publishContext()
-        if (validEvent(event, merged, options::warn)) append(event, time, merged, defaultTtl?.eventDays(time))
+        if (validEvent(event, merged, options::warn)) append(event, time, merged, defaultTtl?.eventDays(time), mark = !summary)
     }
 
     private fun enqueue(
@@ -904,7 +905,7 @@ class DuckpanelClient internal constructor(
         val days = listOfNotNull(defaultTtl, custom).minOfOrNull { it.eventDays(time) }
         errors.record(event, props, time)
         publishContext()
-        append(event, time, merged, days)
+        append(event, time, merged, days, mark = true)
     }
 
     private fun append(
@@ -912,9 +913,10 @@ class DuckpanelClient internal constructor(
         time: Long,
         merged: JsonObject,
         days: Int?,
+        mark: Boolean,
         onSaved: (() -> Unit)? = null,
     ): JsonObject {
-        val item = wireEvent(event, time, queue.distinct, merged, days)
+        val item = wireEvent(event, time, queue.distinct, if (mark) session.mark(merged) else merged, days)
         queue.events.add(item)
         val dropped = queue.dropped
         queue.trim(cap)
@@ -936,10 +938,19 @@ class DuckpanelClient internal constructor(
         return item
     }
 
+    private fun callerProperties(props: JsonObject): JsonObject {
+        val reserved = props.keys.intersect(RESERVED_PROPERTIES)
+        if (reserved.isEmpty()) return props
+        for (key in reserved) options.warn("duckpanel: reserved property $key, ignored")
+        return JsonObject(props - reserved)
+    }
+
     fun register(props: JsonObject) =
         change {
-            if (!optedOut && validTrack("register", props, options::warn)) {
-                queue.registered = JsonObject(queue.registered + props)
+            if (optedOut) return@change
+            val allowed = callerProperties(props)
+            if (validTrack("register", allowed, options::warn)) {
+                queue.registered = JsonObject(queue.registered + allowed)
                 save()
             }
         }
@@ -1181,6 +1192,14 @@ internal class Session {
     var id = UUID.randomUUID().toString()
         private set
     private var last: Long? = null
+
+    private var marked: String? = null
+
+    fun mark(props: JsonObject): JsonObject {
+        if (marked == id || props["\$session_id"] != JsonPrimitive(id)) return props
+        marked = id
+        return JsonObject(props + ("\$session_start" to JsonPrimitive(true)))
+    }
 
     fun at(time: Long): String {
         if (time - (last ?: time) > 1800000L) id = UUID.randomUUID().toString()

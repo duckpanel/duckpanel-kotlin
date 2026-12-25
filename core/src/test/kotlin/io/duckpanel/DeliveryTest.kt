@@ -1062,6 +1062,89 @@ class DeliveryTest {
         assertTrue(bodies.isEmpty() && warnings.isEmpty())
     }
 
+    @Test fun sessionStartAfterRefusalResetIdleAndRestart() {
+        var clock = 0L
+        val client = Duckpanel(sessionClock = { clock }).init("a&b", options().copy(beforeSend = { null }))
+        client.track("")
+        client.captureError(Exception("refused"))
+        client.track("first")
+        client.track("second")
+        client.reset()
+        client.track("reset")
+        clock += 1800001
+        client.track("idle")
+        val marked = JsonPrimitive(true)
+        assertEquals(listOf(marked, null, marked, marked), reports(client).map { it["\$session_start"] })
+        val next = start()
+        next.track("restart")
+        assertEquals(marked, reports(next).single()["\$session_start"])
+    }
+
+    @Test fun sessionStartOnAppStartButNotFrameSummary() {
+        val client = Duckpanel(monotonicClock = { now }).init("a&b", options())
+        client.recordFrame(12.0)
+        client.hasOptedOut().join()
+        now += 60000
+        client.checkDue()
+        client.recordAppStart(123.0, "cold")
+        client.track("after")
+        assertEquals(listOf(null, JsonPrimitive(true), null), reports(client).map { it["\$session_start"] })
+    }
+
+    @Test fun sessionStartSkipsRecoveredReport() {
+        dir.resolve("run.json").toFile().writeText("""{"v":1,"pid":1,"start":1,"debugger":false}""")
+        val platform =
+            object : Platform {
+                override val pid = 2
+
+                override fun nativeCrash(previousPid: Int) = null
+
+                override fun exitRecord(
+                    previousPid: Int,
+                    previousStart: Long,
+                ) = ExitRecord("anr", "ANR", "blocked", 123)
+
+                override fun finished(previousPid: Int) = Unit
+
+                override fun crashContext(json: String) = Unit
+            }
+        val client = Duckpanel().init("a&b", options(), emptyMap(), "production", platform)
+        client.track("first")
+        assertEquals(null, reports(client).single()["\$session_start"])
+        assertEquals(JsonPrimitive(true), events().single().getValue("props").jsonObject["\$session_start"])
+    }
+
+    @Test fun sessionStartAndOtherReservedPropertiesCannotBeSupplied() {
+        val names =
+            listOf("session_start", "groups", "referrer_host", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content")
+        val reserved = names.associate { "\$$it" to JsonPrimitive(false) }
+        val client = start()
+        client.register(JsonObject(reserved + ("saved" to JsonPrimitive(true))))
+        client.track("first", JsonObject(reserved + ("caller" to JsonPrimitive(true))))
+        client.track("second")
+        val (first, second) = reports(client)
+        assertEquals(JsonPrimitive(true), first["\$session_start"])
+        assertEquals(JsonPrimitive(true), first["caller"])
+        assertEquals(JsonPrimitive(true), second["saved"])
+        assertTrue((reserved.keys - "\$session_start").none { it in first })
+        assertTrue(reserved.keys.none { it in second })
+        assertEquals(2 * names.size, warnings.size)
+    }
+
+    @Test fun sessionStartIgnoresSavedOverridesAndWaitsForCurrentSession() {
+        val queue = DeliveryQueue()
+        queue.registered = JsonObject(mapOf("\$groups" to JsonPrimitive(false), "\$session_start" to JsonPrimitive(false)))
+        Storage("a&b", options()).save(queue)
+        val client = start()
+        client.track("custom", JsonObject(mapOf("\$session_id" to JsonPrimitive("other"))))
+        client.captureError(Exception("first"))
+        val (custom, error) = reports(client)
+        assertTrue("\$session_start" !in custom)
+        assertEquals(JsonPrimitive(true), error["\$session_start"])
+        assertTrue("\$groups" !in custom && "\$groups" !in error)
+        assertTrue(warnings.isEmpty())
+    }
+
     @Test fun sessionIdleBoundary() {
         val session = Session()
         assertEquals(session.at(0), session.at(1800000))

@@ -11,6 +11,9 @@ import kotlinx.serialization.json.doubleOrNull
 internal val RESERVED_EVENTS: Set<String> =
     setOf("\$error", "\$timing", "\$app_start", "\$screen_load", "\$web_vitals", "\$hang", "\$frame_stats", "\$network_stats")
 
+internal val RESERVED_PROPERTIES =
+    setOf("\$session_start", "\$groups", "\$referrer_host", "\$utm_source", "\$utm_medium", "\$utm_campaign", "\$utm_term", "\$utm_content")
+
 internal fun validTrack(
     event: String,
     props: JsonObject,

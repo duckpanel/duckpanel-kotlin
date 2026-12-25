@@ -54,6 +54,7 @@ fun main() {
                     add("instances")
                     add("await_flush")
                     add("app_start")
+                    add("session_start")
                     add("screen_load")
                     add("frames")
                     add("network")
