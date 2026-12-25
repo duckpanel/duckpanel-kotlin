@@ -182,8 +182,8 @@ Members marked `@DuckpanelInternal` are not part of the supported API.
 
 ## Errors and consent
 
-Automatic capture defaults to off. With `options = DuckpanelOptions(captureErrors = true)`, the default
-uncaught exception handler waits for a fatal report to be saved locally,
+Automatic error capture is on by default. To turn it off, pass
+`DuckpanelOptions(captureErrors = false)`. The default uncaught exception handler waits for a fatal report to be saved locally,
 then calls the previous handler even if saving fails. The app still crashes
 normally. On the next launch, initialization retries pending delivery.
 Use `analytics.captureError(error)` for handled exceptions even when
@@ -197,7 +197,7 @@ return `null` to discard it.
 
 The error's message is sent as it is. To remove anything private from it, edit `$error_message` in `beforeSend`.
 
-Native crash, hang error, ANR and exit reports on Android require `captureErrors = true` (default `false`).
+By default, Android also reports native crashes, hang errors, ANRs and exits.
 Only exception reports can include screenshots or logs. Native crashes,
 hangs, ANRs and exit reports never include either.
 

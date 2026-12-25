@@ -37,7 +37,7 @@ Meets Duckpanel contract 1.3. See the [conformance report](docs/conformance/cont
 - The `io.duckpanel.android` Gradle plugin uploads unstripped [native symbols](android/README.md#readable-native-crashes) and [R8 mapping files](android/README.md#obfuscated-builds-r8) after release builds. Upload failures never fail the build.
 - The JVM 17 core supports manual error capture. JVM applications manage lifecycle callbacks. The instructions below cover the standalone core.
 
-Native crash, hang error, ANR and exit reports on Android require `captureErrors = true` (default `false`).
+By default, Android reports uncaught exceptions, native crashes, hang errors, ANRs and exits. To turn off automatic reporting, pass `DuckpanelOptions(captureErrors = false)`. This option has no effect on the plain JVM core, which supports only manual capture.
 
 ## Track events with properties
 
@@ -141,7 +141,6 @@ import io.duckpanel.android.Duckpanel
 
 // Inside onCreate()
 val options = DuckpanelOptions(
-    captureErrors = true,
     attachScreenshot = true,
     attachLogs = true,
     noScreenshotOn = listOf("Login", "Checkout*"),
@@ -153,7 +152,7 @@ val options = DuckpanelOptions(
 Duckpanel.init(this, projectKey, options)
 ```
 
-By default, only unhandled or fatal exceptions qualify. Set `attachOn = AttachOn.ALL` (`io.duckpanel.AttachOn`) to include handled exceptions. Automatic crash attachments require `captureErrors = true` (off by default). On a crash, Android saves the report first, then stores attachments beside it, and the crashed process sends nothing more. At the next start, the SDK can send them if the report is still queued, the switches remain on and the attachments are at most 24 hours old. It uploads only the attachments the server requests by ID and token.
+By default, only unhandled or fatal exceptions qualify. Set `attachOn = AttachOn.ALL` (`io.duckpanel.AttachOn`) to include handled exceptions. Automatic crash attachments require error capture, which is on by default on Android. Screenshots and logs stay off by default. On a crash, Android saves the report first, then stores attachments beside it, and the crashed process sends nothing more. At the next start, the SDK can send them if the report is still queued, the switches remain on and the attachments are at most 24 hours old. It uploads only the attachments the server requests by ID and token.
 
 `beforeAttachment` runs separately for each kind on the reporting thread, before taking a screenshot or after reading log lines. Returning `false` or throwing drops only that attachment. The SDK reads up to 500 recent logcat lines from your app's process, limits each line to 2,048 UTF-8 bytes and the total to 256 KiB, then compresses the edited text with gzip.
 
