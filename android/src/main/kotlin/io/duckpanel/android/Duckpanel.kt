@@ -36,6 +36,15 @@ object Duckpanel {
 
     @JvmStatic
     @JvmOverloads
+    fun noFrustration(
+        view: View,
+        on: Boolean = true,
+    ) {
+        view.setTag(R.id.duckpanel_no_frustration, on)
+    }
+
+    @JvmStatic
+    @JvmOverloads
     fun noCapture(
         view: View,
         on: Boolean = true,
@@ -128,6 +137,11 @@ object Duckpanel {
         active = sdk
         client.onReset { platform.reset() }
         (context.applicationContext as? Application)?.let { app ->
+            if (resolved.frustration) {
+                val taps = Taps(app, client)
+                if (context is Activity) onMain { taps.onActivityResumed(context) }
+                client.onClosed { onMain { taps.close() } }
+            }
             val screenshots = if (options.attachScreenshot && Build.VERSION.SDK_INT >= 26) Screenshots(app) else null
             if (screenshots != null) {
                 if (context is Activity && context is LifecycleOwner) {
