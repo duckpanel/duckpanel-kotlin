@@ -1291,6 +1291,16 @@ class DeliveryTest {
         assertEquals(JsonPrimitive(true), events().single().getValue("props").jsonObject["\$session_start"])
     }
 
+    @Test fun optedOutTrackIgnoresReservedPropertiesSilently() {
+        val client = start()
+        client.optOut().join()
+        client.track("ignored", JsonObject(mapOf("\$session_start" to JsonPrimitive(true)))).join()
+        client.optIn().join()
+        client.close().join()
+        assertTrue(bodies.isEmpty())
+        assertTrue(warnings.isEmpty(), warnings.toString())
+    }
+
     @Test fun sessionStartAndOtherReservedPropertiesCannotBeSupplied() {
         val names =
             listOf("session_start", "groups", "referrer_host", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content")

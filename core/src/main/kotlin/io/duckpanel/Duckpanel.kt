@@ -409,7 +409,11 @@ class DuckpanelClient internal constructor(
         ttl: JsonElement? = null,
     ): CompletableFuture<Unit> {
         val time = System.currentTimeMillis()
-        val saved = change { enqueue(event, callerProperties(props), ttl, time) }
+        val saved =
+            change {
+                if (optedOut) return@change
+                enqueue(event, callerProperties(props), ttl, time)
+            }
         if (Thread.currentThread() !== workerThread && saved !== closed) saved.join()
         return saved
     }

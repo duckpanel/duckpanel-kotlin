@@ -271,7 +271,8 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
                 "canvas" -> "android.view.View"
                 else -> return JsonNull
             }
-        val name = type + target["id"]?.let { "#${it.jsonPrimitive.content}" }.orEmpty()
+        val id = target["id"]?.takeUnless { it == JsonNull }
+        val name = type + id?.let { "#${it.jsonPrimitive.content}" }.orEmpty()
         client.recordClick(command.text("x").toDouble(), command.text("y").toDouble(), 2000.0, 1000.0, name).join()
         return JsonNull
     }
