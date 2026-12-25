@@ -61,8 +61,12 @@ interface Platform {
     @JvmSynthetic fun crashContext(json: String)
 }
 
-internal val crashFields = setOf("\$screen_name", "\$session_id", "\$app_version", "\$release", "\$update_id", "\$environment")
-private val runKeys = crashFields - "\$screen_name"
+internal fun crashField(
+    key: String,
+    value: JsonElement,
+) = if (key == "\$groups") value is JsonObject else key in crashFields && value is JsonPrimitive && value.isString
+
+private val crashFields = setOf("\$screen_name", "\$session_id", "\$app_version", "\$release", "\$update_id", "\$environment")
 
 internal class Launch(
     private val directory: File,
@@ -77,6 +81,7 @@ internal class Launch(
     private var debugged = false
     private var lastContext: String? = null
     private var writtenSession: JsonElement? = null
+    private var writtenGroups: JsonElement? = null
 
     private fun File.write(fields: JsonObject) {
         directory.mkdirs()
@@ -106,6 +111,7 @@ internal class Launch(
             },
         )
         writtenSession = fields["\$session_id"]
+        writtenGroups = fields["\$groups"]
     }
 
     fun markDebugged() {
@@ -172,11 +178,11 @@ internal class Launch(
             require(fields["debugger"] == JsonPrimitive(debugger))
             val pid = fields.getValue("pid").jsonPrimitive.int
             require(pid > 0 && fields["pid"] == JsonPrimitive(pid))
-            val strings =
+            val savedFields =
                 fields
-                    .filter { (key, value) -> key in runKeys && value is JsonPrimitive && value.isString }
-                    .mapValues { (_, value) -> JsonPrimitive(value.jsonPrimitive.content.capped()) }
-            Run(pid, start, debugger, JsonObject(strings))
+                    .filter { (key, value) -> key != "\$screen_name" && crashField(key, value) }
+                    .mapValues { (_, value) -> if (value is JsonPrimitive) JsonPrimitive(value.content.capped()) else value }
+            Run(pid, start, debugger, JsonObject(savedFields))
         }.getOrNull()
 
     private fun marked(pid: Int): Boolean =
@@ -224,8 +230,8 @@ internal class Launch(
         fields: JsonObject,
         trail: Collection<JsonObject>,
     ) {
-        if (fields["\$session_id"] != writtenSession) {
-            if (runFile.exists()) begin() else writtenSession = fields["\$session_id"]
+        if ((fields["\$session_id"] != writtenSession || fields["\$groups"] != writtenGroups) && runFile.exists()) {
+            begin()
         }
         val base = JsonObject(fields + ("\$trail" to JsonArray(emptyList())))
         var remaining = 12288 - base.toString().encodeToByteArray().size

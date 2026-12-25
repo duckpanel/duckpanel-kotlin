@@ -159,7 +159,7 @@ internal class ErrorReports(
                 }
                 if (screen != null) put("\$screen_name", screen)
                 run?.forEach { (key, value) -> if (key != "\$release" || (value as JsonPrimitive).content.isNotEmpty()) put(key, value) }
-                previous?.forEach { (key, value) -> if (key in crashFields && value is JsonPrimitive && value.isString) put(key, value) }
+                previous?.forEach { (key, value) -> if (crashField(key, value)) put(key, value) }
                 if (context != null) put("\$context", context)
             }
         val hook = options.beforeSend

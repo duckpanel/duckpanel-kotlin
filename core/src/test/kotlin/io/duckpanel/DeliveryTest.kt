@@ -1141,6 +1141,75 @@ class DeliveryTest {
         assertEquals(JsonPrimitive("Shop"), reports(client).single()["\$screen_name"])
     }
 
+    @Test fun groupSetIsReserved() {
+        val client = start()
+        client.track("\$group_set")
+        client.track("after")
+        assertEquals(1, reports(client).size)
+        assertTrue(warnings.single().contains("\$group_set"))
+    }
+
+    @Test fun groupsFollowAccountsAcrossRestartAndReset() {
+        val company = JsonObject(mapOf("company" to JsonPrimitive("acme")))
+        val plan = JsonObject(mapOf("plan" to JsonPrimitive("pro")))
+        val client = start()
+        client.track("before")
+        client.group("company", "acme", plan)
+        client.group("team", "t1")
+        client.track("both")
+        client.group("team", null)
+        client.recordAppStart(123.0, "cold")
+        client.close().join()
+        val sent = events()
+        assertEquals(JsonPrimitive("\$group_set"), sent[1]["event"])
+        val props = sent.map { it.getValue("props").jsonObject }
+        assertEquals(null, props[0]["\$groups"])
+        assertEquals(company, props[1]["\$groups"])
+        assertEquals(plan, props[1]["\$set"])
+        assertEquals(JsonPrimitive("company"), props[1]["\$group_type"])
+        assertEquals(JsonPrimitive("acme"), props[1]["\$group_id"])
+        assertEquals(JsonObject(company + ("team" to JsonPrimitive("t1"))), props[2]["\$groups"])
+        assertEquals(null, props[3]["\$groups"])
+        val next = start()
+        next.optOut()
+        next.group("company", "ignored", plan)
+        next.optIn()
+        next.track("after")
+        next.captureError(Exception("broken"))
+        next.reset()
+        next.track("reset")
+        assertEquals(listOf(company, company, null), reports(next).map { it["\$groups"] })
+    }
+
+    @Test fun groupLimitsLeaveAccountsUnchanged() {
+        val client = start()
+        val id = "😀".repeat(255)
+        val groups = (1..5).associate { "a_$it" to JsonPrimitive(id) }
+        groups.keys.forEach { client.group(it, id) }
+        val props = JsonObject(emptyMap())
+        for (type in listOf("", "A", "a".repeat(41), "six")) client.group(type, "bad", props)
+        client.group("a_1", "", props)
+        client.group("a_1", id + "x", props)
+        client.group("a_1", "bad", JsonObject(mapOf("x" to JsonPrimitive("x".repeat(8192)))))
+        client.group("a_1", "bad", JsonObject(mapOf("x" to JsonPrimitive("x".repeat(8190)))))
+        client.track("after")
+        assertEquals(JsonObject(groups), reports(client).single()["\$groups"])
+        assertEquals(8, warnings.size)
+    }
+
+    @Test fun groupsCountTowardPropertyLimit() {
+        val client = start()
+        val props = JsonObject((1..250).associate { "key$it" to JsonPrimitive(it) })
+        client.track("first")
+        client.track("at limit", props)
+        client.group("company", "acme")
+        client.track("over limit", props)
+        val sent = reports(client)
+        assertEquals(2, sent.size)
+        assertEquals(255, sent.last().size)
+        assertTrue(warnings.single().contains("255 properties"))
+    }
+
     @Test fun screenCountsTowardPropertyLimit() {
         val client = start()
         val props = JsonObject((1..250).associate { "key$it" to JsonPrimitive(it) })

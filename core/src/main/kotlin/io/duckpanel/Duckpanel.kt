@@ -261,13 +261,17 @@ class DuckpanelClient internal constructor(
         submit { launch?.markDebugged() }
     }
 
+    private fun withGroups(fields: JsonObject) = if (queue.groups.isEmpty()) fields else JsonObject(fields + ("\$groups" to queue.groups))
+
     private fun runFields() =
-        buildJsonObject {
-            put("\$session_id", session.id)
-            auto["\$app_version"]?.let { put("\$app_version", it) }
-            put("\$environment", errors.environment)
-            errors.releaseFields.forEach { (key, value) -> put(key, value) }
-        }
+        withGroups(
+            buildJsonObject {
+                put("\$session_id", session.id)
+                auto["\$app_version"]?.let { put("\$app_version", it) }
+                put("\$environment", errors.environment)
+                errors.releaseFields.forEach { (key, value) -> put(key, value) }
+            },
+        )
 
     private fun publishContext() {
         if (!options.captureErrors || optedOut) return
@@ -325,7 +329,8 @@ class DuckpanelClient internal constructor(
         run: JsonObject? = null,
     ): Boolean {
         val automatic = JsonObject(if (run == null) auto + ("\$session_id" to JsonPrimitive(session.id)) else auto - "\$app_version")
-        val fitted = fitReport(report, if (run == null) session.withMark(automatic) else automatic, queue.registered) ?: return true
+        val fitted =
+            fitReport(report, if (run == null) session.withMark(withGroups(automatic)) else automatic, queue.registered) ?: return true
         var saved = false
         append("\$error", time, JsonObject(fitted - "\$attachments"), defaultTtl?.eventDays(time)) { saved = true }
         return saved
@@ -477,7 +482,7 @@ class DuckpanelClient internal constructor(
                     options.warn("duckpanel: missing throwable, ignored")
                     return@change
                 }
-                val report = errors.capture(throwable, context, time, fatal, currentScreen) ?: return@change
+                val report = withGroups(errors.capture(throwable, context, time, fatal, currentScreen) ?: return@change)
                 val automatic = session.withMark(JsonObject(auto + ("\$session_id" to JsonPrimitive(session.at(sessionClock())))))
                 val fitted = fitReport(report, automatic, queue.registered)
                 if (fitted == null) {
@@ -889,13 +894,48 @@ class DuckpanelClient internal constructor(
         if (validEvent(event, merged, options::warn)) append(event, time, merged, defaultTtl?.eventDays(time))
     }
 
+    fun group(
+        type: String,
+        id: String?,
+        props: JsonObject? = null,
+    ): CompletableFuture<Unit> =
+        change {
+            if (optedOut) return@change
+            val groups = queue.groups
+            if (!type.matches(Regex("[a-z0-9_]{1,40}")) ||
+                (id != null && id.codePointCount(0, id.length) !in 1..255) ||
+                (id != null && type !in groups && groups.size >= 5)
+            ) {
+                options.warn("duckpanel: invalid group or too many groups, ignored")
+                return@change
+            }
+            if (props != null && !validEvent("\$group_set", props, options::warn)) return@change
+            queue.groups = JsonObject(if (id == null) groups - type else groups + (type to JsonPrimitive(id)))
+            if (id != null && props != null) {
+                val fields =
+                    buildJsonObject {
+                        put("\$group_type", type)
+                        put("\$group_id", id)
+                        put("\$set", props)
+                    }
+                if (!enqueue("\$group_set", fields, null, System.currentTimeMillis(), internalEvent = true)) {
+                    queue.groups = groups
+                    return@change
+                }
+            } else {
+                publishContext()
+            }
+            save()
+        }
+
     private fun enqueue(
         event: String,
         props: JsonObject,
         ttl: JsonElement?,
         time: Long,
-    ) {
-        if (optedOut) return
+        internalEvent: Boolean = false,
+    ): Boolean {
+        if (optedOut) return false
         val properties =
             buildJsonObject {
                 queue.registered.forEach { (key, value) -> put(key, value) }
@@ -905,13 +945,15 @@ class DuckpanelClient internal constructor(
                 put("\$session_id", session.at(sessionClock()))
                 props.forEach { (key, value) -> put(key, value) }
             }
-        val merged = session.withMark(properties)
-        if (!validTrack(event, merged, options::warn)) return
+        val merged = session.withMark(withGroups(properties))
+        val valid = if (internalEvent) validEvent(event, merged, options::warn) else validTrack(event, merged, options::warn)
+        if (!valid) return false
         val custom = if (event.startsWith('$')) null else validTtl(ttl, time, options::warn)
         val days = listOfNotNull(defaultTtl, custom).minOfOrNull { it.eventDays(time) }
         errors.record(event, props, time)
         publishContext()
         append(event, time, merged, days)
+        return true
     }
 
     private fun append(
@@ -1001,6 +1043,7 @@ class DuckpanelClient internal constructor(
             queue.anonymous = UUID.randomUUID().toString()
             queue.distinct = queue.anonymous
             queue.registered = JsonObject(emptyMap())
+            queue.groups = JsonObject(emptyMap())
             errors.clear()
             session = Session()
             pendingHang = null

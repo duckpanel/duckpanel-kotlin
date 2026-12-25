@@ -57,6 +57,7 @@ internal class DeliveryQueue(
     var dropped = 0
     var anonymous = saved?.get("anonymous")?.jsonPrimitive?.content ?: UUID.randomUUID().toString()
     var distinct = saved?.get("distinct")?.jsonPrimitive?.content ?: anonymous
+    var groups = saved?.get("groups")?.jsonObject ?: JsonObject(emptyMap())
     var registered = saved?.get("super")?.jsonObject ?: JsonObject(emptyMap())
     var choice = saved?.get("out")?.jsonPrimitive?.boolean
 
@@ -107,6 +108,7 @@ internal class DeliveryQueue(
             put("anonymous", anonymous)
             put("distinct", distinct)
             put("super", registered)
+            put("groups", groups)
             choice?.let { put("out", it) }
             put("events", JsonArray(events))
             put("batches", JsonArray(batches.map { it.body }))

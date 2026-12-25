@@ -473,6 +473,25 @@ class LaunchTest {
             .jsonObject
     }
 
+    @Test fun groupsFollowPreviousRunAndNativeContext() {
+        val groups = JsonObject(mapOf("company" to JsonPrimitive("old")))
+        val fake = Fake(native = false)
+        val client = start(fake)
+        client.group("company", "old").join()
+        assertEquals(groups, read("run.json")["\$groups"])
+        val fields = Json.parseToJsonElement(fake.contexts.last()).jsonObject
+        assertEquals(groups, fields["\$groups"])
+        client.close().join()
+
+        fun exit() = Fake(43, native = false, exit = ExitRecord("anr", "ANR", "blocked", 123))
+        assertEquals(groups, previousProps(exit())["\$groups"])
+        start().also { it.group("company", null) }.close().join()
+        assertEquals(null, previousProps(exit())["\$groups"])
+        start().close().join()
+        val native = NativeCrash("SIG", "fault", 123, crash.frames, crash.modules, fields)
+        assertEquals(groups, previousProps(Fake(43, record = native))["\$groups"])
+    }
+
     @Test fun previousRunReportsCarryThatRunsIdentity() {
         val fakes =
             listOf(

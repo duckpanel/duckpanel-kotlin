@@ -56,6 +56,7 @@ fun main() {
                     add("app_start")
                     add("session_start")
                     add("screen_on_events")
+                    add("groups")
                     add("release_on_events")
                     add("screen_load")
                     add("frames")
@@ -258,6 +259,22 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
         "ttl_days" -> return JsonPrimitive(ttlDays(command.getValue("ttl"), command.getValue("time_ms").jsonPrimitive.long))
     }
     val client = currentClient(::warning) ?: return JsonNull
+    if (cmd == "group") {
+        val properties = command["props"]
+        // The adapter stands in for the compiler, which rejects arrays for JsonObject?.
+        if (properties != null && properties !is JsonObject) {
+            warning("duckpanel: group properties must be an object, ignored")
+        } else {
+            val id =
+                command
+                    .getValue("group_id")
+                    .takeUnless { it == JsonNull }
+                    ?.jsonPrimitive
+                    ?.content
+            client.group(command.text("type"), id, properties).join()
+        }
+        return JsonNull
+    }
     val props = command["props"]?.jsonObject ?: JsonObject(emptyMap())
     when (cmd) {
         "last_exit" -> AdapterPlatform.lastExit(command.text("reason"))
