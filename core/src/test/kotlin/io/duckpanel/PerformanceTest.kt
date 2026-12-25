@@ -24,7 +24,17 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 internal val reservedNames =
-    listOf("\$error", "\$timing", "\$app_start", "\$screen_load", "\$web_vitals", "\$hang", "\$frame_stats", "\$network_stats")
+    listOf(
+        "\$frustration",
+        "\$error",
+        "\$timing",
+        "\$app_start",
+        "\$screen_load",
+        "\$web_vitals",
+        "\$hang",
+        "\$frame_stats",
+        "\$network_stats",
+    )
 
 @OptIn(DuckpanelInternal::class)
 class PerformanceTest {
@@ -42,6 +52,7 @@ class PerformanceTest {
         rate: Double = 1.0,
         threshold: Long = DuckpanelOptions().hangThresholdMs,
         networkName: ((String, String, String) -> String?)? = null,
+        configure: DuckpanelOptions.() -> DuckpanelOptions = { this },
         run: (DuckpanelClient) -> Unit,
     ): List<JsonObject> {
         received.clear()
@@ -75,7 +86,7 @@ class PerformanceTest {
                 Duckpanel({
                     sessionReads++
                     wall
-                }, { now }).init("key", options, platform, "production")
+                }, { now }).init("key", options.configure(), platform, "production")
             try {
                 run(client)
                 client.flush().join()
@@ -465,6 +476,99 @@ class PerformanceTest {
             assertEquals(JsonPrimitive("A"), report["\$screen_name"])
             assertTrue(report.getValue("\$trail").jsonArray.isEmpty())
         }
+    }
+
+    private fun DuckpanelClient.clicks(
+        target: String,
+        count: Int = 3,
+        gap: Int = 200,
+    ) {
+        repeat(count) {
+            if (it > 0) now += gap
+            recordClick(400.0, 300.0, 2000.0, 1000.0, target).join()
+        }
+        now += 1000
+        checkDue()
+    }
+
+    @Test fun rageClickMarksSessionAndUsesOnlyPerformanceAndReleaseFields() {
+        val event =
+            batch(rate = 0.0, configure = { copy(release = "1", updateId = "2", environment = "stage") }) {
+                it.screen("Cart")
+                it.group("shop", "42")
+                it.register(buildJsonObject { put("private", true) })
+                it.clicks("Button#pay", 5)
+            }.single()
+        assertEquals(JsonPrimitive("\$frustration"), event["event"])
+        val props = event.getValue("props").jsonObject
+        val expected =
+            buildJsonObject {
+                put("\$kind", "rage_click")
+                put("\$target", "Button#pay")
+                put("\$count", 5)
+                put("\$x", 200)
+                put("\$y", 300)
+                put("\$screen_name", "Cart")
+                put("\$session_start", true)
+                put("\$release", "1")
+                put("\$update_id", "2")
+                put("\$environment", "stage")
+                put("\$device_model", "M")
+                put("\$app_version", "1")
+            }
+        assertEquals(expected, JsonObject(props.filterKeys { it in expected }))
+        assertEquals(setOf("\$platform", "\$os", "\$os_version", "\$session_id"), props.keys - expected.keys)
+    }
+
+    @Test fun rageClicksRequireThreeCloseClicksWithinTheWindow() {
+        val events =
+            batch { client ->
+                client.clicks("two", 2)
+                client.clicks("slow", gap = 1000)
+                for (x in listOf(0.0, 20.0, 40.0)) client.recordClick(x, 0.0, 100.0, 100.0, "spread").join()
+                now += 1000
+                client.checkDue()
+            }
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun rageClickCapsBySessionAndTarget() {
+        val events =
+            batch { client ->
+                repeat(11) { client.clicks("button-$it") }
+                client.reset().join()
+                client.clicks("pay")
+                client.clicks("pay")
+                now += 2200
+                client.clicks("pay")
+            }
+        assertEquals(12, events.size)
+        assertEquals(2, events.count { it.getValue("props").jsonObject["\$target"] == JsonPrimitive("pay") })
+    }
+
+    @Test fun rageClicksRespectConsentAndOption() {
+        assertTrue(batch(configure = { copy(frustration = false) }) { it.clicks("disabled") }.isEmpty())
+        val event =
+            batch { client ->
+                client.optOut().join()
+                client.clicks("out")
+                client.optIn().join()
+                client.clicks("in")
+            }.single()
+        assertEquals(JsonPrimitive("in"), event.getValue("props").jsonObject["\$target"])
+    }
+
+    @Test fun rageClickBoundsTargetCountAndCoordinates() {
+        val event =
+            batch { client ->
+                repeat(51) { client.recordClick(-1.0, 101.0, 100.0, 100.0, "🦆".repeat(121)).join() }
+                client.recordClick(50.0, 50.0, 100.0, 100.0, "other").join()
+            }.single()
+        val props = event.getValue("props").jsonObject
+        assertEquals(JsonPrimitive("🦆".repeat(120)), props["\$target"])
+        assertEquals(JsonPrimitive(50), props["\$count"])
+        assertEquals(JsonPrimitive(0), props["\$x"])
+        assertEquals(JsonPrimitive(1000), props["\$y"])
     }
 
     @Test fun onlySdkCanSendReservedEvents() {

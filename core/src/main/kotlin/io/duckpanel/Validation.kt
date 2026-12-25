@@ -10,6 +10,7 @@ import kotlinx.serialization.json.doubleOrNull
 
 internal val RESERVED_EVENTS: Set<String> =
     setOf(
+        "\$frustration",
         "\$group_set",
         "\$error",
         "\$timing",

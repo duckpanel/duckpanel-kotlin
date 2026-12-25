@@ -57,6 +57,7 @@ fun main() {
                     add("session_start")
                     add("screen_on_events")
                     add("groups")
+                    add("rage_click")
                     add("release_on_events")
                     add("screen_load")
                     add("frames")
@@ -153,6 +154,7 @@ private fun JsonObject.options(): DuckpanelOptions {
     val performance = get("performance")?.jsonObject
     val rate = get("performance_sample_rate")
     return defaults.copy(
+        frustration = get("frustration")?.jsonPrimitive?.boolean ?: defaults.frustration,
         performance =
             PerformanceOptions(
                 appStart = performance?.get("app_start")?.jsonPrimitive?.boolean ?: true,
@@ -259,6 +261,20 @@ private fun Duckpanel.execute(command: JsonObject): JsonElement {
         "ttl_days" -> return JsonPrimitive(ttlDays(command.getValue("ttl"), command.getValue("time_ms").jsonPrimitive.long))
     }
     val client = currentClient(::warning) ?: return JsonNull
+    if (cmd == "click") {
+        if (command["no_frustration"]?.jsonPrimitive?.boolean == true) return JsonNull
+        val target = command.getValue("target").jsonObject
+        val type =
+            when (target.text("kind")) {
+                "button" -> "android.widget.Button"
+                "link" -> "android.widget.TextView"
+                "canvas" -> "android.view.View"
+                else -> return JsonNull
+            }
+        val name = type + target["id"]?.let { "#${it.jsonPrimitive.content}" }.orEmpty()
+        client.recordClick(command.text("x").toDouble(), command.text("y").toDouble(), 2000.0, 1000.0, name).join()
+        return JsonNull
+    }
     if (cmd == "group") {
         val properties = command["props"]
         // The adapter stands in for the compiler, which rejects arrays for JsonObject?.

@@ -60,6 +60,7 @@ data class DuckpanelOptions(
     val mask: Boolean = true,
     val beforeAttachment: ((AttachmentInfo) -> Boolean)? = null,
     val updateId: String? = null,
+    val frustration: Boolean = true,
     val logger: (String) -> Unit = { System.err.println(it) },
 ) {
     internal var requestTimeout = 30000L
@@ -818,6 +819,79 @@ class DuckpanelClient internal constructor(
         record(kind, ms) { now, duration -> add(summaryWindow(now), duration) }
     }
 
+    private class Burst(
+        val x: Double,
+        val y: Double,
+        val width: Double,
+        val height: Double,
+        val target: String,
+        var last: Double,
+        var count: Int = 1,
+    )
+
+    private var burst: Burst? = null
+    private var rageSession: String? = null
+    private var rageCount = 0
+    private val lastRage = mutableMapOf<String, Double>()
+
+    @DuckpanelInternal
+    @JvmSynthetic
+    public fun recordClick(
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        target: String,
+    ): CompletableFuture<Unit> =
+        change {
+            if (!options.frustration || optedOut || target.isEmpty() || width <= 0 || height <= 0) return@change
+            val now = monotonicClock()
+            val active = burst
+            if (active != null && now - active.last < 1000 && Math.hypot(x - active.x, y - active.y) <= 30) {
+                active.last = now
+                if (active.count < 50) active.count++
+            } else {
+                endBurst(now)
+                val name =
+                    if (target.codePointCount(0, target.length) >
+                        120
+                    ) {
+                        target.substring(0, target.offsetByCodePoints(0, 120))
+                    } else {
+                        target
+                    }
+                burst = Burst(x, y, width, height, name, now)
+            }
+            worker.schedule({ checkDue() }, 1000, MILLISECONDS)
+        }
+
+    private fun endBurst(now: Double) {
+        val clicks = burst ?: return
+        burst = null
+        if (clicks.count < 3 || optedOut) return
+        lastRage.entries.removeAll { now - it.value >= 5000 }
+        if (clicks.target in lastRage) return
+        val id = session.at(sessionClock())
+        if (rageSession != id) {
+            rageSession = id
+            rageCount = 0
+        }
+        if (rageCount >= 10) return
+        val fields =
+            buildJsonObject {
+                put("\$kind", "rage_click")
+                put("\$target", clicks.target)
+                put("\$count", clicks.count)
+                put("\$x", Math.round(1000 * clicks.x / clicks.width).coerceIn(0, 1000))
+                put("\$y", Math.round(1000 * clicks.y / clicks.height).coerceIn(0, 1000))
+                currentScreen?.let { put("\$screen_name", it) }
+            }
+        if (queuePerformance("\$frustration", fields, sessionId = id)) {
+            rageCount++
+            lastRage[clicks.target] = now
+        }
+    }
+
     private fun summaryWindow(now: Double): Summaries {
         summaries?.let { if (Math.round(now - it.start) >= SUMMARY_WINDOW_MS) endWindow() }
         return summaries ?: Summaries(now).also {
@@ -838,6 +912,7 @@ class DuckpanelClient internal constructor(
     public fun checkDue() {
         val now = monotonicClock()
         submit {
+            burst?.let { if (now - it.last >= 1000) endBurst(now) }
             val window = summaries ?: return@submit
             val remaining = SUMMARY_WINDOW_MS - Math.round(now - window.start)
             if (remaining <= 0) endWindow() else scheduleSummary(remaining)
@@ -875,9 +950,13 @@ class DuckpanelClient internal constructor(
         fields: JsonObject,
         caller: JsonObject = JsonObject(emptyMap()),
         summary: Boolean = false,
-    ) {
-        if (optedOut) return
-        if (caller.keys.any { it.startsWith('$') }) return options.warn("duckpanel: reserved timing property, ignored")
+        sessionId: String? = null,
+    ): Boolean {
+        if (optedOut) return false
+        if (caller.keys.any { it.startsWith('$') }) {
+            options.warn("duckpanel: reserved timing property, ignored")
+            return false
+        }
         val time = System.currentTimeMillis()
         val properties =
             buildJsonObject {
@@ -885,13 +964,15 @@ class DuckpanelClient internal constructor(
                     auto[key]?.let { put(key, it) }
                 }
                 errors.releaseFields.forEach { (key, value) -> put(key, value) }
-                if (!summary) put("\$session_id", session.at(sessionClock()))
+                if (!summary) put("\$session_id", sessionId ?: session.at(sessionClock()))
                 caller.forEach { (key, value) -> put(key, value) }
                 fields.forEach { (key, value) -> put(key, value) }
             }
         val merged = if (summary) properties else session.withMark(properties)
         if (!summary) publishContext()
-        if (validEvent(event, merged, options::warn)) append(event, time, merged, defaultTtl?.eventDays(time))
+        if (!validEvent(event, merged, options::warn)) return false
+        append(event, time, merged, defaultTtl?.eventDays(time))
+        return true
     }
 
     fun group(
@@ -1038,6 +1119,7 @@ class DuckpanelClient internal constructor(
 
     fun reset() =
         change {
+            burst = null
             pendingReports.clear()
             clearUploads()
             queue.anonymous = UUID.randomUUID().toString()
@@ -1056,6 +1138,7 @@ class DuckpanelClient internal constructor(
 
     fun optOut() =
         change {
+            burst = null
             pendingReports.clear()
             clearUploads()
             errors.clear()
