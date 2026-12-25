@@ -113,11 +113,7 @@ internal class Tombstone(
                         bases.getOrPut(frame.file) {
                             val name = frame.file.substringAfterLast('!').substringAfterLast('/')
                             val path = frame.file.substringBefore('!')
-                            apps.add(
-                                roots.any { path.startsWith(it.trimEnd('/') + "/") } &&
-                                    name.endsWith(".so") &&
-                                    name !in runtimeLibraries,
-                            )
+                            apps.add(inApp(path, name, roots))
                             modules.add(
                                 buildJsonObject {
                                     put("name", name)

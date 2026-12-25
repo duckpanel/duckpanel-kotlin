@@ -4,6 +4,9 @@ package io.duckpanel.android
 
 import io.duckpanel.DuckpanelInternal
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -78,6 +81,36 @@ class NativeRecordTest {
             assertEquals(Json.parseToJsonElement("""[{"name":"$name","base":"0x1000","arch":"x86_64"}]"""), crash.modules)
             assertEquals(name == "libapp.so", crash.frames.toString().contains("\"in_app\":true"))
         }
+    }
+
+    @Test fun onlyAppNativeLibrariesAreInApp() {
+        val app = "/data/app/x"
+        val text =
+            record().substringBefore("frame 0x201a") +
+                (1..5).joinToString("") { "frame 0x${it}010\n" } + "frames-end\nmaps\n" +
+                "1000-2000 r-xp 00000000 08:01 9 $app/oat/arm64/base.odex\n" +
+                "2000-3000 r--p 00000000 08:01 9 $app/oat/arm64/base.vdex\n" +
+                "3000-4000 r--p 00000000 08:01 9 $app/base.apk\n" +
+                "4000-5000 r-xp 00008000 08:01 9 $app/base.apk\n" +
+                "5000-6000 r-xp 00000000 08:01 9 $app/lib/arm64/libapp.so\nmaps-end\n"
+        val crash =
+            NativeRecord("$app/base.apk", "$app/lib/arm64", { 9L }) { path, offset, limit ->
+                val (start, name) =
+                    when {
+                        path.endsWith("base.apk") && offset >= 0x8000 -> 0x8000L to "libembedded.so"
+                        path.endsWith("libapp.so") -> 0L to "libapp.so"
+                        else -> return@NativeRecord byteArrayOf()
+                    }
+                elf(true, 183, name).drop((offset - start).toInt()).take(limit).toByteArray()
+            }.read(file.apply { writeText(text) }, 42)!!.crash
+        assertEquals(
+            listOf("base.odex", "base.vdex", "base.apk", "libembedded.so", "libapp.so"),
+            crash.modules.map { it.jsonObject["name"]!!.jsonPrimitive.content },
+        )
+        assertEquals(
+            listOf(false, false, false, true, true),
+            crash.frames.map { it.jsonObject["in_app"]!!.jsonPrimitive.boolean },
+        )
     }
 
     @Test fun unavailableAndPartial() {

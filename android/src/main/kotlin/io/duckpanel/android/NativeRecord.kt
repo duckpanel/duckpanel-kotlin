@@ -113,9 +113,7 @@ internal class NativeRecord(
                             } else {
                                 null
                             }
-                        val underApp = roots.any { base.path.startsWith(it.trimEnd('/') + "/") }
                         val name = (elf?.soname ?: base.path).substringAfterLast('/').substringAfterLast('\\')
-                        val inApp = underApp && name !in runtimeLibraries && base.path.substringAfterLast('/') !in runtimeLibraries
                         modules.add(
                             buildJsonObject {
                                 put("name", name)
@@ -126,7 +124,7 @@ internal class NativeRecord(
                                 }
                             },
                         )
-                        modules.lastIndex to inApp
+                        modules.lastIndex to inApp(base.path, name, roots)
                     }
                 frames.add(
                     buildJsonObject {
@@ -162,6 +160,13 @@ internal fun signalError(
         31 -> "SIGSYS" to "Bad system call"
         else -> null
     }
+
+// Only the app's own native libraries are in-app, not its compiled Java code or bundled runtime libraries.
+internal fun inApp(
+    path: String,
+    name: String,
+    roots: List<String>,
+) = roots.any { path.startsWith(it.trimEnd('/') + "/") } && name.endsWith(".so") && name !in runtimeLibraries
 
 internal val runtimeLibraries = setOf("libduckpanel.so", "libc.so", "libart.so", "libandroid_runtime.so", "libc++_shared.so")
 private val elfMagic = byteArrayOf(127, 69, 76, 70)
