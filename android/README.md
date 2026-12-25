@@ -213,7 +213,9 @@ native record for this run.
 
 ## Native crashes
 
-Native crashes are **untested on device**. On API 24 and later, the AAR's
+Native crashes are **untested on real devices**. They were checked on arm64
+emulators with API 30 and API 37 only; API 24 to 29 and 31 to 36 are
+untested. On API 24 and later, the AAR's
 `libduckpanel.so` installs an async-signal-safe C handler for `SIGSEGV`,
 `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGABRT`, `SIGTRAP` and `SIGSYS` on any
 thread. It writes a record at the crash. On the next launch, Duckpanel
@@ -302,7 +304,9 @@ that run's saved hang or exit record.
 
 ## ANRs and exit records
 
-ANRs, out-of-memory kills (OOM) and exit records are **untested on device**.
+ANRs, out-of-memory kills (OOM) and exit records are **untested on real
+devices**. Only `CRASH` and `CRASH_NATIVE` exit reports were checked, on an
+arm64 API 30 emulator.
 The emulator can't confirm OOM reporting. On Android 11 (API 30) and
 later, with error capture on, Duckpanel checks `ApplicationExitInfo`
 only for the previous run's process ID and process name, at or after
