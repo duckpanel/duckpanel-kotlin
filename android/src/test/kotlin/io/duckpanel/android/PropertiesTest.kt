@@ -30,6 +30,7 @@ class PropertiesTest {
     ): Map<String, String> {
         val info = app.packageManager.getPackageInfo(app.packageName, 0)
         info.versionName = version
+        info.longVersionCode = 4_294_967_297L
         shadowOf(app.packageManager).installPackage(info)
         val flag = ApplicationInfo.FLAG_DEBUGGABLE
         val flags = app.applicationInfo.flags
@@ -78,6 +79,7 @@ class PropertiesTest {
     @Test
     fun packageVersionAndDebugDefault() {
         val props = capture("7.2", true)
+        assertEquals("7.2 (4294967297)", props["\$release"])
         assertEquals("development", props["\$environment"])
         assertEquals("7.2", props["\$app_version"])
     }
@@ -90,8 +92,21 @@ class PropertiesTest {
     }
 
     @Test
+    fun explicitReleaseWins() {
+        val props = capture("7.2", false, DuckpanelOptions("http://127.0.0.1:0", release = "custom"))
+        assertEquals("custom", props["\$release"])
+    }
+
+    @Test
+    fun blankReleaseUsesResolvedVersion() {
+        val props = capture("7.2", false, DuckpanelOptions("http://127.0.0.1:0", appVersion = "8", release = " "))
+        assertEquals("8 (4294967297)", props["\$release"])
+    }
+
+    @Test
     fun missingVersionInReleaseBuild() {
         val props = capture(null, false)
+        assertFalse(props.containsKey("\$release"))
         assertFalse(props.containsKey("\$app_version"))
         assertEquals("production", props["\$environment"])
     }

@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -95,7 +96,15 @@ object Duckpanel {
                 .resolve("duckpanel")
                 .resolve(hash)
         val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val resolved = options.copy(storageDirectory = directory, appVersion = options.appVersion ?: packageVersion(context))
+        val info = packageInfo(context)
+        val appVersion = options.appVersion ?: info?.versionName
+        val release =
+            when {
+                !options.release.isNullOrBlank() -> options.release
+                appVersion.isNullOrBlank() || info == null -> null
+                else -> "$appVersion (${info.buildNumber()})"
+            }
+        val resolved = options.copy(storageDirectory = directory, appVersion = appVersion, release = release)
         val sdk = io.duckpanel.Duckpanel(sessionClock)
         val native = if (options.captureErrors) nativeFactory(resolved.logger) else null
         val platform = AndroidPlatform(context.applicationContext, directory.resolve("native"), native, resolved.logger)
@@ -186,9 +195,12 @@ object Duckpanel {
     }
 
     @Suppress("DEPRECATION")
-    private fun packageVersion(context: Context): String? =
+    private fun PackageInfo.buildNumber(): Long = if (Build.VERSION.SDK_INT >= 28) longVersionCode else versionCode.toLong()
+
+    @Suppress("DEPRECATION")
+    private fun packageInfo(context: Context): PackageInfo? =
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            context.packageManager.getPackageInfo(context.packageName, 0)
         } catch (_: PackageManager.NameNotFoundException) {
             null
         }
