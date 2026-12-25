@@ -10,7 +10,7 @@ import kotlinx.serialization.json.put
 
 private const val REPORT_BYTES = 65536
 
-private fun String.capped(limit: Int = 1024): String {
+internal fun String.capped(limit: Int = 1024): String {
     val bytes = take(limit).encodeToByteArray()
     if (bytes.size <= limit) return bytes.decodeToString()
     var end = limit

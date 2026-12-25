@@ -539,4 +539,17 @@ class LaunchTest {
         assertEquals(JsonPrimitive("2"), props["\$app_version"])
         assertEquals(read("run.json")["\$session_id"], props["\$session_id"])
     }
+
+    @Test fun runFileFieldsCappedAndSizeLimited() {
+        val long = "a".repeat(3000)
+        val keys = listOf("\$session_id", "\$app_version", "\$release")
+        val fields = keys.joinToString("") { ""","$it":"$long"""" }
+        dir.resolve("run.json").writeText("""{"v":1,"pid":42,"start":5,"debugger":false$fields}""")
+        val props = previousProps(Fake(43, native = false, exit = ExitRecord("anr", "ANR", "blocked", 123)))
+        for (key in keys) assertEquals(JsonPrimitive("a".repeat(1024)), props[key])
+        dir.resolve("run.json").writeText("""{"v":1,"pid":42,"start":5,"debugger":false,"pad":"${"a".repeat(65536)}"}""")
+        val fake = Fake(43, native = false, exit = ExitRecord("anr", "ANR", "blocked", 123))
+        start(fake).close().join()
+        assertTrue(fake.exits.isEmpty())
+    }
 }

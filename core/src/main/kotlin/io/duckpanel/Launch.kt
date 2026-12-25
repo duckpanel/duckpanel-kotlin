@@ -163,7 +163,7 @@ internal class Launch(
 
     private fun previousRun(): Run? =
         runCatching {
-            require(runFile.length() in 1..1048576)
+            require(runFile.length() in 1..65536)
             val fields = Json.parseToJsonElement(runFile.readText()).jsonObject
             require(fields["v"] == JsonPrimitive(1))
             val start = fields.getValue("start").jsonPrimitive.long
@@ -172,7 +172,10 @@ internal class Launch(
             require(fields["debugger"] == JsonPrimitive(debugger))
             val pid = fields.getValue("pid").jsonPrimitive.int
             require(pid > 0 && fields["pid"] == JsonPrimitive(pid))
-            val strings = fields.filter { (key, value) -> key in runKeys && value is JsonPrimitive && value.isString }
+            val strings =
+                fields
+                    .filter { (key, value) -> key in runKeys && value is JsonPrimitive && value.isString }
+                    .mapValues { (_, value) -> JsonPrimitive(value.jsonPrimitive.content.capped()) }
             Run(pid, start, debugger, JsonObject(strings).takeIf { "\$session_id" in it })
         }.getOrNull()
 
@@ -221,7 +224,9 @@ internal class Launch(
         fields: JsonObject,
         trail: Collection<JsonObject>,
     ) {
-        if (fields["\$session_id"] != writtenSession && runFile.exists()) begin()
+        if (fields["\$session_id"] != writtenSession) {
+            if (runFile.exists()) begin() else writtenSession = fields["\$session_id"]
+        }
         val base = JsonObject(fields + ("\$trail" to JsonArray(emptyList())))
         var remaining = 12288 - base.toString().encodeToByteArray().size
         if (remaining < 0) return
