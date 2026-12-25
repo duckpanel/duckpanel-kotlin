@@ -37,7 +37,7 @@ Meets Duckpanel contract 1.3. See the [conformance report](docs/conformance/cont
 - The `io.duckpanel.android` Gradle plugin uploads unstripped [native symbols](android/README.md#readable-native-crashes) and [R8 mapping files](android/README.md#obfuscated-builds-r8) after release builds. Upload failures never fail the build.
 - The JVM 17 core supports manual error capture. JVM applications manage lifecycle callbacks. The instructions below cover the standalone core.
 
-By default, Android reports uncaught exceptions, native crashes, hang errors, ANRs and exits. To turn off automatic reporting, pass `DuckpanelOptions(captureErrors = false)`. This option has no effect on the plain JVM core, which supports only manual capture.
+By default, Android reports uncaught exceptions, native crashes, hang errors, ANRs and abnormal exits. To turn off automatic reporting, pass `DuckpanelOptions(captureErrors = false)`. This option has no effect on the plain JVM core, which supports only manual capture.
 
 ## Track events with properties
 

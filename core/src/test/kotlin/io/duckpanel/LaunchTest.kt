@@ -28,6 +28,7 @@ class LaunchTest {
             storageDirectory = dir,
             captureErrors = true,
             release = "new",
+            environment = "production",
             appVersion = "2",
             attachLogs = true,
             attachScreenshot = true,
@@ -36,6 +37,7 @@ class LaunchTest {
     private val context =
         buildJsonObject {
             for (key in listOf("\$screen_name", "\$session_id", "\$app_version", "\$release")) put(key, "old")
+            put("\$environment", "staging")
             put("\$trail", JsonArray(listOf(buildJsonObject { put("message", "old") })))
         }
     private val crash =
@@ -460,7 +462,7 @@ class LaunchTest {
         assertEquals(JsonPrimitive("exit"), event.getValue("props").jsonObject["\$mechanism"])
     }
 
-    private val oldOptions get() = options.copy(release = "old", appVersion = "1")
+    private val oldOptions get() = options.copy(release = "old", appVersion = "1", environment = "staging")
 
     private fun previousProps(fake: Fake): JsonObject {
         start(fake).close().join()
@@ -484,6 +486,7 @@ class LaunchTest {
             assertTrue(session is JsonPrimitive && session.isString)
             val props = previousProps(fake)
             assertEquals(JsonPrimitive("old"), props["\$release"])
+            assertEquals(JsonPrimitive("staging"), props["\$environment"])
             assertEquals(JsonPrimitive("1"), props["\$app_version"])
             assertEquals(session, props["\$session_id"])
         }
@@ -492,16 +495,18 @@ class LaunchTest {
         client.hasOptedOut().join()
         val props = events().last().getValue("props").jsonObject
         assertEquals(JsonPrimitive("new"), props["\$release"])
+        assertEquals(JsonPrimitive("production"), props["\$environment"])
         assertEquals(JsonPrimitive("2"), props["\$app_version"])
         assertEquals(read("run.json")["\$session_id"], props["\$session_id"])
         client.close().join()
     }
 
     @Test fun nativeCrashContextWinsOverRunFile() {
-        val lacking = NativeCrash("SIG", "fault", 123, crash.frames, crash.modules, JsonObject(context - "\$release"))
+        val lacking = NativeCrash("SIG", "fault", 123, crash.frames, crash.modules, JsonObject(context - "\$release" - "\$environment"))
         for ((record, release) in listOf(lacking to "run", crash to "old")) {
-            start(config = options.copy(release = "run")).close().join()
+            start(config = options.copy(release = "run", environment = "test")).close().join()
             val props = previousProps(Fake(43, record = record))
+            assertEquals(JsonPrimitive(if (record == crash) "staging" else "test"), props["\$environment"])
             assertEquals(JsonPrimitive(release), props["\$release"])
             assertEquals(JsonPrimitive("old"), props["\$session_id"])
         }
@@ -533,7 +538,7 @@ class LaunchTest {
     }
 
     private val exitRecord get() = ExitRecord("anr", "ANR", "blocked", 123)
-    private val identity = listOf("\$release", "\$app_version", "\$session_id")
+    private val identity = listOf("\$environment", "\$release", "\$app_version", "\$session_id")
 
     private fun messages(props: JsonObject) = props.getValue("\$trail").jsonArray.map { it.jsonObject["message"] }
 
@@ -558,6 +563,7 @@ class LaunchTest {
             val run = earlierRun()
             val props = previousProps(fake)
             assertEquals(JsonPrimitive("old"), props["\$release"])
+            assertEquals(JsonPrimitive("staging"), props["\$environment"])
             assertEquals(JsonPrimitive("1"), props["\$app_version"])
             assertEquals(run["\$session_id"], props["\$session_id"])
             assertEquals(trail, messages(props))
@@ -595,6 +601,12 @@ class LaunchTest {
         assertEquals(listOf(JsonPrimitive("old")), messages(props))
     }
 
+    @Test fun savedHangEnvironmentWinsOverRunFile() {
+        val run = earlierRun()
+        dir.resolve("run.json").writeText(JsonObject(run + ("\$environment" to JsonPrimitive("test"))).toString())
+        assertEquals(JsonPrimitive("staging"), previousProps(Fake(43, native = false))["\$environment"])
+    }
+
     @Test fun olderRunFileLeavesRunFieldsOut() {
         val cases =
             listOf(
@@ -605,6 +617,7 @@ class LaunchTest {
             )
         for ((index, fake) in cases.withIndex()) {
             earlierRun()
+            dir.resolve("hang.json").writeText(JsonObject(read("hang.json") - "\$environment").toString())
             dir.resolve("run.json").writeText("""{"v":1,"pid":42,"start":5,"debugger":false}""")
             val props = previousProps(fake)
             for (key in identity) assertFalse(key in props, "$key in case $index")

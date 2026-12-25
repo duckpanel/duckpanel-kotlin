@@ -61,13 +61,13 @@ interface Platform {
     @JvmSynthetic fun crashContext(json: String)
 }
 
-internal val crashFields = setOf("\$screen_name", "\$session_id", "\$app_version", "\$release")
+internal val crashFields = setOf("\$screen_name", "\$session_id", "\$app_version", "\$release", "\$environment")
 private val runKeys = crashFields - "\$screen_name"
 
 internal class Launch(
     private val directory: File,
     private val platform: Platform,
-    // The run's \$session_id, \$app_version and \$release, for reports about it on the next start.
+    // The run's \$session_id, \$app_version, \$environment and \$release, for reports about it on the next start.
     private val runFields: () -> JsonObject = { JsonObject(emptyMap()) },
 ) {
     private val runFile = directory.resolve("run.json")

@@ -50,6 +50,7 @@ internal fun frame(element: StackTraceElement) =
 internal class ErrorReports(
     private val options: DuckpanelOptions,
 ) {
+    val environment = options.environment.ifEmpty { "production" }.capped()
     private val trail = ArrayDeque<JsonObject>()
 
     val crumbs: Collection<JsonObject> get() = trail
@@ -146,7 +147,7 @@ internal class ErrorReports(
                 put("\$frames", stack)
                 if (modules != null) put("\$modules", modules)
                 put("\$trail", JsonArray(previous?.objects("\$trail") ?: if (run == null) trail.toList() else emptyList()))
-                put("\$environment", options.environment.ifEmpty { "production" }.capped())
+                if (run == null) put("\$environment", environment)
                 if (run == null) options.release?.takeIf { it.isNotEmpty() }?.let { put("\$release", it.capped()) }
                 if (screen != null) put("\$screen_name", screen)
                 run?.forEach { (key, value) -> if (key != "\$release" || (value as JsonPrimitive).content.isNotEmpty()) put(key, value) }

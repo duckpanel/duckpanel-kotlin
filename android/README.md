@@ -183,11 +183,12 @@ Members marked `@DuckpanelInternal` are not part of the supported API.
 ## Errors and consent
 
 Automatic error capture is on by default. To turn it off, pass
-`DuckpanelOptions(captureErrors = false)`. The default uncaught exception handler waits for a fatal report to be saved locally,
-then calls the previous handler even if saving fails. The app still crashes
-normally. On the next launch, initialization retries pending delivery.
-Use `analytics.captureError(error)` for handled exceptions even when
-automatic capture is off.
+`DuckpanelOptions(captureErrors = false)`. The default uncaught exception
+handler waits for a fatal report to be saved locally, then calls the
+previous handler even if saving fails. The app still crashes normally.
+On the next launch, initialization retries pending delivery. Use
+`analytics.captureError(error)` for handled exceptions even with
+`captureErrors = false`.
 
 Reports include exception type, message, stack frames, recent event trail,
 handled and fatal flags, and environment. Debuggable apps default to
@@ -197,7 +198,7 @@ return `null` to discard it.
 
 The error's message is sent as it is. To remove anything private from it, edit `$error_message` in `beforeSend`.
 
-By default, Android also reports native crashes, hang errors, ANRs and exits.
+By default, Android also reports native crashes, hang errors, ANRs and abnormal exits.
 Only exception reports can include screenshots or logs. Native crashes,
 hangs, ANRs and exit reports never include either.
 
@@ -249,9 +250,9 @@ it in `beforeSend`.
 | `x86`, `x86_64` | Only the crashing program counter |
 
 Even when Android supplies the stack, the crashed run's screen, session,
-app version, release and newest whole breadcrumbs come from Duckpanel's
+app version, release, environment and newest whole breadcrumbs come from Duckpanel's
 record. They share about 12 KiB. Missing or invalid context gives an empty
-`$trail`. A session, app version or release missing from the record comes
+`$trail`. A session, app version, release or environment missing from the record comes
 from the run file Duckpanel wrote for that run, or is left out. If `distinct_id` changes before relaunch, the report uses the
 current ID.
 
@@ -263,7 +264,7 @@ applies if the library is excluded or fails to load.
 Without a handler record, Android 12 and later can still supply a usable
 tombstone. Duckpanel then sends frames with `$mechanism` set to `signal`.
 The report has no screen and an empty `$trail`, but it carries the
-crashed run's session, app version and release if that run saved them.
+crashed run's session, app version, release and environment if that run saved them.
 Otherwise, as on Android 11, a matching
 `CRASH_NATIVE` [exit record](#anrs-and-exit-records) gives an `exit`
 report without frames. Below Android 11, the crash goes unreported.
@@ -331,7 +332,7 @@ match.
 
 For exit reports, `$error_message` uses the record's description or, if absent, the reason
 name. Exit reports and fatal `Hang` reports carry the crashed run's app
-version, release and session. Exit reports have an empty `$trail`. Fatal
+version, release, environment and session. Exit reports have an empty `$trail`. Fatal
 `Hang` reports carry the breadcrumbs from when the hang was saved. These
 reports never take a value from the new run. A value the crashed run did
 not save, for example after updating from an older version, is left out.

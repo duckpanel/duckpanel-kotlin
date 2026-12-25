@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reports about an earlier run now also carry that run’s environment. If the SDK did not save it, the report leaves it out.
 - **Notable: On Android, error capture is now on by default**: uncaught exceptions, native crashes, hang errors, ANRs and exit reports are sent without setting an option. To keep the old behaviour, pass `DuckpanelOptions(captureErrors = false)`. Screenshots and logs stay off by default.
 - **Notable: the Android library now contains a small native library**. Stripped sizes are 17,632 bytes for arm64-v8a, 11,496 for armeabi-v7a, 13,756 for x86 and 15,168 for x86_64. Use `packaging { jniLibs { excludes += "**/libduckpanel.so" } }` inside `android` to omit it. Without it, native crash stacks are available only on Android 12 and later.
 - Android API 24 and later can record native crashes with a signal handler and report them on the next launch. Reports include native frames (full frame-pointer stack on arm64; return addresses signed by arm64 pointer authentication are stripped on the device), modules, ELF build IDs and the newest breadcrumbs that fit in about 12 KiB of context. Native crashes were checked on arm64 emulators with API 30 and API 37 only; API 24–29, API 31–36 and real devices are untested.

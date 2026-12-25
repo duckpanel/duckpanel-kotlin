@@ -60,6 +60,7 @@ fun main() {
                     add("hangs")
                     add("hang_errors")
                     add("exit_reasons")
+                    add("previous_run")
                     add("screenshot")
                     add("masking")
                     add("logs")
@@ -205,7 +206,7 @@ private object AdapterPlatform : Platform {
 
     fun lastExit(reason: String) {
         file.parentFile.mkdirs()
-        file.writeText(reason)
+        file.writeText("$reason\n${System.currentTimeMillis()}")
     }
 
     override fun exitRecord(
@@ -213,9 +214,10 @@ private object AdapterPlatform : Platform {
         previousStart: Long,
     ): ExitRecord? {
         if (!file.isFile) return null
-        val reason = file.readText()
+        val record = file.readLines()
         if (!file.delete()) return null
-        val time = System.currentTimeMillis()
+        val time = record.getOrNull(1)?.toLongOrNull() ?: return null
+        val reason = record.first()
         return when (reason) {
             "anr" -> ExitRecord("anr", "ANR", reason, time)
             "oom", "oom_probable" -> ExitRecord("oom", "OutOfMemory", reason, time, probable = reason == "oom_probable")
