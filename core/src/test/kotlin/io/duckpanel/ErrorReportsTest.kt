@@ -83,6 +83,27 @@ class ErrorReportsTest {
         }
     }
 
+    @Test fun earlierRunTakesNothingFromNewRun() {
+        val reports = ErrorReports(DuckpanelOptions(release = "new"))
+        reports.record("tap", JsonObject(emptyMap()), 1)
+
+        fun report(
+            run: JsonObject?,
+            previous: JsonObject? = null,
+        ) = reports.report("ANR", "", "anr", false, true, JsonArray(emptyList()), null, 2, previous = previous, run = run)!!
+        val current = report(null)
+        assertEquals(JsonPrimitive("new"), current["\$release"])
+        assertEquals(1, current.getValue("\$trail").jsonArray.size)
+        val older = report(JsonObject(emptyMap()))
+        assertFalse("\$release" in older)
+        assertEquals(JsonArray(emptyList()), older["\$trail"])
+        val saved = JsonArray(listOf(buildJsonObject { put("message", "old") }))
+        val run = buildJsonObject { put("\$release", "old") }
+        val earlier = report(run, buildJsonObject { put("\$trail", saved) })
+        assertEquals(JsonPrimitive("old"), earlier["\$release"])
+        assertEquals(saved, earlier["\$trail"])
+    }
+
     @Test fun hangWindowUsesFirstAppFrame() {
         val reports = ErrorReports(DuckpanelOptions())
         val poll = frame(StackTraceElement("android.os.MessageQueue", "nativePollOnce", null, -2))

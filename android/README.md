@@ -251,7 +251,8 @@ it in `beforeSend`.
 Even when Android supplies the stack, the crashed run's screen, session,
 app version, release and newest whole breadcrumbs come from Duckpanel's
 record. They share about 12 KiB. Missing or invalid context gives an empty
-`$trail`. If `distinct_id` changes before relaunch, the report uses the
+`$trail`. A session, app version or release missing from the record comes
+from the run file Duckpanel wrote for that run, or is left out. If `distinct_id` changes before relaunch, the report uses the
 current ID.
 
 Duckpanel installs a 64 KiB alternate signal stack (`sigaltstack`) only on
@@ -262,7 +263,7 @@ applies if the library is excluded or fails to load.
 Without a handler record, Android 12 and later can still supply a usable
 tombstone. Duckpanel then sends frames with `$mechanism` set to `signal`.
 The report has no screen and an empty `$trail`, but it carries the
-crashed run's session, app version and release.
+crashed run's session, app version and release if that run saved them.
 Otherwise, as on Android 11, a matching
 `CRASH_NATIVE` [exit record](#anrs-and-exit-records) gives an `exit`
 report without frames. Below Android 11, the crash goes unreported.
@@ -330,7 +331,11 @@ match.
 
 For exit reports, `$error_message` uses the record's description or, if absent, the reason
 name. Exit reports and fatal `Hang` reports carry the crashed run's app
-version, release and session. Each death produces at most one report. A captured crash takes
+version, release and session. Exit reports have an empty `$trail`. Fatal
+`Hang` reports carry the breadcrumbs from when the hang was saved. These
+reports never take a value from the new run. A value the crashed run did
+not save, for example after updating from an older version, is left out.
+Each death produces at most one report. A captured crash takes
 precedence over an exit record, which takes precedence over a saved hang.
 Below Android 11, only the watchdog can report a freeze. There are no
 ANR, OOM or exit records.

@@ -145,7 +145,7 @@ internal class ErrorReports(
                 if (probable) put("\$probable", true)
                 put("\$frames", stack)
                 if (modules != null) put("\$modules", modules)
-                put("\$trail", JsonArray(previous?.objects("\$trail") ?: trail.toList()))
+                put("\$trail", JsonArray(previous?.objects("\$trail") ?: if (run == null) trail.toList() else emptyList()))
                 put("\$environment", options.environment.ifEmpty { "production" }.capped())
                 if (run == null) options.release?.takeIf { it.isNotEmpty() }?.let { put("\$release", it.capped()) }
                 if (screen != null) put("\$screen_name", screen)

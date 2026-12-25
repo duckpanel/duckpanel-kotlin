@@ -532,12 +532,86 @@ class LaunchTest {
         assertEquals(JsonPrimitive("old"), props["\$release"])
     }
 
-    @Test fun olderRunFileUsesNewRun() {
-        dir.resolve("run.json").writeText("""{"v":1,"pid":42,"start":5,"debugger":false}""")
-        val props = previousProps(Fake(43, native = false, exit = ExitRecord("anr", "ANR", "blocked", 123)))
-        assertEquals(JsonPrimitive("new"), props["\$release"])
-        assertEquals(JsonPrimitive("2"), props["\$app_version"])
-        assertEquals(read("run.json")["\$session_id"], props["\$session_id"])
+    private val exitRecord get() = ExitRecord("anr", "ANR", "blocked", 123)
+    private val identity = listOf("\$release", "\$app_version", "\$session_id")
+
+    private fun messages(props: JsonObject) = props.getValue("\$trail").jsonArray.map { it.jsonObject["message"] }
+
+    // An earlier run with its own release, app version, session, screen and crumb, and a hang it saved.
+    private fun earlierRun(): JsonObject {
+        val client = start(config = oldOptions)
+        client.screen("home").join()
+        client.track("tap").join()
+        client.hangStack(stack)
+        client.close().join()
+        return read("run.json")
+    }
+
+    @Test fun earlierRunReportsTakeNothingFromNewRun() {
+        val cases =
+            listOf(
+                Fake(43, native = false, exit = exitRecord) to emptyList(),
+                Fake(43, native = false) to listOf(JsonPrimitive("home"), JsonPrimitive("tap")),
+                Fake(43, native = false, system = systemCrash) to emptyList(),
+            )
+        for ((fake, trail) in cases) {
+            val run = earlierRun()
+            val props = previousProps(fake)
+            assertEquals(JsonPrimitive("old"), props["\$release"])
+            assertEquals(JsonPrimitive("1"), props["\$app_version"])
+            assertEquals(run["\$session_id"], props["\$session_id"])
+            assertEquals(trail, messages(props))
+        }
+    }
+
+    @Test fun savedHangWithoutTrailSendsEmptyTrail() {
+        for (trail in listOf(null, JsonPrimitive("x"), JsonArray(listOf(JsonPrimitive(1), buildJsonObject { put("message", "kept") })))) {
+            earlierRun()
+            val saved = JsonObject(read("hang.json") - "\$trail")
+            dir.resolve("hang.json").writeText(JsonObject(if (trail == null) saved else saved + ("\$trail" to trail)).toString())
+            val props = previousProps(Fake(43, native = false))
+            assertEquals(JsonPrimitive("Hang"), props["\$error_type"])
+            assertEquals(JsonPrimitive("old"), props["\$release"])
+            assertEquals(if (trail is JsonArray) listOf(JsonPrimitive("kept")) else emptyList(), messages(props))
+        }
+    }
+
+    @Test fun earlierRunReportsCapSavedHangTrail() {
+        earlierRun()
+        val crumbs = List(120) { buildJsonObject { put("message", if (it == 119) "a".repeat(3000) else "c$it") } }
+        dir.resolve("hang.json").writeText(JsonObject(read("hang.json") + ("\$trail" to JsonArray(crumbs))).toString())
+        val props = previousProps(Fake(43, native = false))
+        assertEquals((20 until 119).map { JsonPrimitive("c$it") }, messages(props))
+    }
+
+    @Test fun nativeCrashFieldMissingFromContextAndRunFileIsLeftOut() {
+        start().close().join()
+        dir.resolve("run.json").writeText("""{"v":1,"pid":42,"start":5,"debugger":false,"${'$'}app_version":"run"}""")
+        val record = NativeCrash("SIG", "fault", 123, crash.frames, crash.modules, JsonObject(context - "\$release" - "\$app_version"))
+        val props = previousProps(Fake(43, record = record))
+        assertFalse("\$release" in props)
+        assertEquals(JsonPrimitive("run"), props["\$app_version"])
+        assertEquals(JsonPrimitive("old"), props["\$session_id"])
+        assertEquals(listOf(JsonPrimitive("old")), messages(props))
+    }
+
+    @Test fun olderRunFileLeavesRunFieldsOut() {
+        val cases =
+            listOf(
+                Fake(43, native = false, exit = exitRecord),
+                Fake(43, native = false),
+                Fake(43, native = false, system = systemCrash),
+                Fake(43, record = NativeCrash("SIG", "fault", 123, crash.frames, crash.modules, JsonObject(context - identity))),
+            )
+        for ((index, fake) in cases.withIndex()) {
+            earlierRun()
+            dir.resolve("run.json").writeText("""{"v":1,"pid":42,"start":5,"debugger":false}""")
+            val props = previousProps(fake)
+            for (key in identity) assertFalse(key in props, "$key in case $index")
+            assertEquals(listOf(null, "home", null, "old")[index]?.let(::JsonPrimitive), props["\$screen_name"])
+            val trail = listOf(listOf(), listOf("home", "tap"), listOf(), listOf("old")).map { it.map(::JsonPrimitive) }
+            assertEquals(trail[index], messages(props))
+        }
     }
 
     @Test fun runFileFieldsCappedAndSizeLimited() {

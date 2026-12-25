@@ -157,8 +157,8 @@ internal class Launch(
         val pid: Int,
         val start: Long,
         val debugger: Boolean,
-        // Null for a run.json from an SDK version that did not store them.
-        val fields: JsonObject?,
+        // Empty for a run.json from an SDK version that did not store them.
+        val fields: JsonObject,
     )
 
     private fun previousRun(): Run? =
@@ -176,7 +176,7 @@ internal class Launch(
                 fields
                     .filter { (key, value) -> key in runKeys && value is JsonPrimitive && value.isString }
                     .mapValues { (_, value) -> JsonPrimitive(value.jsonPrimitive.content.capped()) }
-            Run(pid, start, debugger, JsonObject(strings).takeIf { "\$session_id" in it })
+            Run(pid, start, debugger, JsonObject(strings))
         }.getOrNull()
 
     private fun marked(pid: Int): Boolean =
@@ -189,9 +189,9 @@ internal class Launch(
     fun recover(
         optedOut: Boolean,
         capture: Boolean,
-        sendHang: ((JsonObject, JsonObject?) -> Unit)?,
-        sendExit: (ExitRecord, JsonObject?) -> Unit,
-        send: (NativeCrash, JsonObject?) -> Boolean,
+        sendHang: ((JsonObject, JsonObject) -> Unit)?,
+        sendExit: (ExitRecord, JsonObject) -> Unit,
+        send: (NativeCrash, JsonObject) -> Boolean,
     ) {
         val previous = previousRun()
         try {

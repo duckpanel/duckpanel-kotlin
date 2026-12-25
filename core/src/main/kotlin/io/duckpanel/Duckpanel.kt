@@ -277,7 +277,7 @@ class DuckpanelClient internal constructor(
 
     private fun recoverCrash(
         crash: NativeCrash,
-        run: JsonObject?,
+        run: JsonObject,
     ): Boolean {
         val report =
             errors.report(
@@ -298,7 +298,7 @@ class DuckpanelClient internal constructor(
 
     private fun recoverExit(
         exit: ExitRecord,
-        run: JsonObject?,
+        run: JsonObject,
     ) {
         val report =
             errors.report(
@@ -316,7 +316,7 @@ class DuckpanelClient internal constructor(
         saveReport(report, exit.time, run)
     }
 
-    // run: the previous run's fields from run.json; they replace the new run's app version and session.
+    // run: the previous run's fields from run.json (empty when it stored none); nothing comes from the new run's app version, release or session.
     private fun saveReport(
         report: JsonObject,
         time: Long,
@@ -664,6 +664,7 @@ class DuckpanelClient internal constructor(
                     put("\$fatal", true)
                     put("\$frames", JsonArray(stack.take(100).map(::frame)))
                     currentScreen?.let { put("\$screen_name", it) }
+                    put("\$trail", JsonArray(errors.crumbs.toList()))
                 }
             pendingHang = candidate
             launch?.saveHang(candidate)
@@ -672,7 +673,7 @@ class DuckpanelClient internal constructor(
 
     private fun recoverHang(
         candidate: JsonObject,
-        run: JsonObject?,
+        run: JsonObject,
     ) = reportHang(candidate, true, run)
 
     private fun reportHang(
@@ -692,6 +693,8 @@ class DuckpanelClient internal constructor(
                 null,
                 time,
                 screen = candidate["\$screen_name"]?.jsonPrimitive?.content,
+                // The hang's own trail when it is reported on a later launch.
+                previous = run?.let { JsonObject(candidate.filterKeys { it == "\$trail" }) },
                 run = run,
             ) ?: return
         saveReport(report, time, run)
