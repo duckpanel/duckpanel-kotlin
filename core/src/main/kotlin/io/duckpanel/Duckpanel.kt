@@ -175,7 +175,7 @@ class DuckpanelClient internal constructor(
         }
     internal val attachments = Attachments(options)
     private val storage = Storage(key, options)
-    private val launch by lazy { platform?.let { Launch(storage.attachmentDirectory.parentFile!!, it) } }
+    private val launch by lazy { platform?.let { Launch(storage.attachmentDirectory.parentFile!!, it, ::runFields) } }
     private val transport = Transport(key, options)
     private val threshold = options.flushAt.coerceIn(1, 500)
     private val interval = options.flushInterval.coerceIn(1000, 600000)
@@ -260,20 +260,25 @@ class DuckpanelClient internal constructor(
         submit { launch?.markDebugged() }
     }
 
+    private fun runFields() =
+        buildJsonObject {
+            put("\$session_id", session.id)
+            auto["\$app_version"]?.let { put("\$app_version", it) }
+            options.release?.let { put("\$release", it) }
+        }
+
     private fun publishContext() {
         if (!options.captureErrors || optedOut) return
         val target = launch ?: return
-        val fields =
-            buildJsonObject {
-                put("\$session_id", session.id)
-                auto["\$app_version"]?.let { put("\$app_version", it) }
-                options.release?.let { put("\$release", it) }
-                currentScreen?.let { put("\$screen_name", it) }
-            }
+        val screen = currentScreen?.let { mapOf("\$screen_name" to JsonPrimitive(it)) }.orEmpty()
+        val fields = JsonObject(runFields() + screen)
         runCatching { target.publish(fields, errors.crumbs) }.getOrElse { Unit }
     }
 
-    private fun recoverCrash(crash: NativeCrash): Boolean {
+    private fun recoverCrash(
+        crash: NativeCrash,
+        run: JsonObject?,
+    ): Boolean {
         val report =
             errors.report(
                 crash.type,
@@ -285,12 +290,16 @@ class DuckpanelClient internal constructor(
                 crash.modules,
                 crash.time,
                 previous = crash.context,
+                run = run,
             )
                 ?: return true
-        return saveReport(report, crash.time)
+        return saveReport(report, crash.time, run)
     }
 
-    private fun recoverExit(exit: ExitRecord) {
+    private fun recoverExit(
+        exit: ExitRecord,
+        run: JsonObject?,
+    ) {
         val report =
             errors.report(
                 exit.type,
@@ -302,15 +311,18 @@ class DuckpanelClient internal constructor(
                 null,
                 exit.time,
                 probable = exit.probable,
+                run = run,
             ) ?: return
-        saveReport(report, exit.time)
+        saveReport(report, exit.time, run)
     }
 
+    // run: the previous run's fields from run.json; they replace the new run's app version and session.
     private fun saveReport(
         report: JsonObject,
         time: Long,
+        run: JsonObject? = null,
     ): Boolean {
-        val automatic = JsonObject(auto + ("\$session_id" to JsonPrimitive(session.id)))
+        val automatic = JsonObject(if (run == null) auto + ("\$session_id" to JsonPrimitive(session.id)) else auto - "\$app_version")
         val fitted = fitReport(report, automatic, queue.registered) ?: return true
         var saved = false
         append("\$error", time, JsonObject(fitted - "\$attachments"), defaultTtl?.eventDays(time)) { saved = true }
@@ -658,11 +670,15 @@ class DuckpanelClient internal constructor(
         }
     }
 
-    private fun recoverHang(candidate: JsonObject) = reportHang(candidate, true)
+    private fun recoverHang(
+        candidate: JsonObject,
+        run: JsonObject?,
+    ) = reportHang(candidate, true, run)
 
     private fun reportHang(
         candidate: JsonObject,
         fatal: Boolean,
+        run: JsonObject? = null,
     ) {
         val time = candidate.getValue("time").jsonPrimitive.long
         val report =
@@ -676,8 +692,9 @@ class DuckpanelClient internal constructor(
                 null,
                 time,
                 screen = candidate["\$screen_name"]?.jsonPrimitive?.content,
+                run = run,
             ) ?: return
-        saveReport(report, time)
+        saveReport(report, time, run)
     }
 
     /** Not part of the supported API; for Duckpanel's own modules. May change in any release. */

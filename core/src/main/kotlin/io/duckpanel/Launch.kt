@@ -4,6 +4,7 @@ package io.duckpanel
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
@@ -61,10 +62,13 @@ interface Platform {
 }
 
 internal val crashFields = setOf("\$screen_name", "\$session_id", "\$app_version", "\$release")
+private val runKeys = crashFields - "\$screen_name"
 
 internal class Launch(
     private val directory: File,
     private val platform: Platform,
+    // The run's \$session_id, \$app_version and \$release, for reports about it on the next start.
+    private val runFields: () -> JsonObject = { JsonObject(emptyMap()) },
 ) {
     private val runFile = directory.resolve("run.json")
     private val mark = directory.resolve("crash-mark")
@@ -72,6 +76,7 @@ internal class Launch(
     private val started = System.currentTimeMillis()
     private var debugged = false
     private var lastContext: String? = null
+    private var writtenSession: JsonElement? = null
 
     private fun File.write(fields: JsonObject) {
         directory.mkdirs()
@@ -91,13 +96,16 @@ internal class Launch(
         }
 
     fun begin() {
+        val fields = runFields()
         runFile.write(
             buildJsonObject {
                 identity().forEach { (key, value) -> put(key, value) }
                 put("start", started)
                 put("debugger", debugged)
+                fields.forEach { (key, value) -> put(key, value) }
             },
         )
+        writtenSession = fields["\$session_id"]
     }
 
     fun markDebugged() {
@@ -149,11 +157,13 @@ internal class Launch(
         val pid: Int,
         val start: Long,
         val debugger: Boolean,
+        // Null for a run.json from an SDK version that did not store them.
+        val fields: JsonObject?,
     )
 
     private fun previousRun(): Run? =
         runCatching {
-            require(runFile.length() in 1..1024)
+            require(runFile.length() in 1..1048576)
             val fields = Json.parseToJsonElement(runFile.readText()).jsonObject
             require(fields["v"] == JsonPrimitive(1))
             val start = fields.getValue("start").jsonPrimitive.long
@@ -162,7 +172,8 @@ internal class Launch(
             require(fields["debugger"] == JsonPrimitive(debugger))
             val pid = fields.getValue("pid").jsonPrimitive.int
             require(pid > 0 && fields["pid"] == JsonPrimitive(pid))
-            Run(pid, start, debugger)
+            val strings = fields.filter { (key, value) -> key in runKeys && value is JsonPrimitive && value.isString }
+            Run(pid, start, debugger, JsonObject(strings).takeIf { "\$session_id" in it })
         }.getOrNull()
 
     private fun marked(pid: Int): Boolean =
@@ -175,9 +186,9 @@ internal class Launch(
     fun recover(
         optedOut: Boolean,
         capture: Boolean,
-        sendHang: ((JsonObject) -> Unit)?,
-        sendExit: (ExitRecord) -> Unit,
-        send: (NativeCrash) -> Boolean,
+        sendHang: ((JsonObject, JsonObject?) -> Unit)?,
+        sendExit: (ExitRecord, JsonObject?) -> Unit,
+        send: (NativeCrash, JsonObject?) -> Boolean,
     ) {
         val previous = previousRun()
         try {
@@ -189,13 +200,13 @@ internal class Launch(
                 val system = if (unexplained) runCatching { platform.systemCrash(previous.pid, previous.start) }.getOrNull() else null
                 val crash = ours ?: system
                 if (crash != null) {
-                    if (!send(crash)) return
+                    if (!send(crash, previous.fields)) return
                 } else if (unexplained) {
                     val exit = runCatching { platform.exitRecord(previous.pid, previous.start) }.getOrNull()
                     if (exit != null) {
-                        sendExit(exit)
+                        sendExit(exit, previous.fields)
                     } else if (sendHang != null) {
-                        savedHang(previous.pid)?.let(sendHang)
+                        savedHang(previous.pid)?.let { sendHang(it, previous.fields) }
                     }
                 }
             }
@@ -210,6 +221,7 @@ internal class Launch(
         fields: JsonObject,
         trail: Collection<JsonObject>,
     ) {
+        if (fields["\$session_id"] != writtenSession && runFile.exists()) begin()
         val base = JsonObject(fields + ("\$trail" to JsonArray(emptyList())))
         var remaining = 12288 - base.toString().encodeToByteArray().size
         if (remaining < 0) return

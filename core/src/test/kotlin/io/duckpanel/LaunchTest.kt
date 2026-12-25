@@ -61,6 +61,7 @@ class LaunchTest {
         val native: Boolean = true,
         val exit: ExitRecord? = null,
         val system: NativeCrash? = null,
+        val record: NativeCrash = crash,
     ) : Platform {
         val exits = mutableListOf<Pair<Int, Long>>()
         val systems = mutableListOf<Pair<Int, Long>>()
@@ -72,7 +73,7 @@ class LaunchTest {
         override fun nativeCrash(previousPid: Int): NativeCrash? {
             if (!native) return null
             reads.add(previousPid)
-            return crash
+            return record
         }
 
         override fun finished(previousPid: Int) {
@@ -106,7 +107,8 @@ class LaunchTest {
     private fun start(
         fake: Fake = Fake(),
         config: DuckpanelOptions = options,
-    ) = Duckpanel().init("key", config, emptyMap(), "production", fake).also { it.hasOptedOut().join() }
+        clock: () -> Long = System::currentTimeMillis,
+    ) = Duckpanel(clock).init("key", config, emptyMap(), "production", fake).also { it.hasOptedOut().join() }
 
     @Test fun previousCrashSavedBeforeCleanup() {
         Duckpanel().init("key", options).close().join()
@@ -456,5 +458,85 @@ class LaunchTest {
         val event = inner.saved!!.single().jsonObject
         assertEquals(JsonPrimitive("CRASH_NATIVE"), event.getValue("props").jsonObject["\$error_type"])
         assertEquals(JsonPrimitive("exit"), event.getValue("props").jsonObject["\$mechanism"])
+    }
+
+    private val oldOptions get() = options.copy(release = "old", appVersion = "1")
+
+    private fun previousProps(fake: Fake): JsonObject {
+        start(fake).close().join()
+        return fake.saved!!
+            .single()
+            .jsonObject
+            .getValue("props")
+            .jsonObject
+    }
+
+    @Test fun previousRunReportsCarryThatRunsIdentity() {
+        val fakes =
+            listOf(
+                Fake(43, native = false, exit = ExitRecord("anr", "ANR", "blocked", 123)),
+                Fake(43, native = false),
+                Fake(43, native = false, system = systemCrash),
+            )
+        for (fake in fakes) {
+            start(config = oldOptions).also { it.hangStack(stack) }.close().join()
+            val session = read("run.json")["\$session_id"]
+            assertTrue(session is JsonPrimitive && session.isString)
+            val props = previousProps(fake)
+            assertEquals(JsonPrimitive("old"), props["\$release"])
+            assertEquals(JsonPrimitive("1"), props["\$app_version"])
+            assertEquals(session, props["\$session_id"])
+        }
+        val client = start(Fake(native = false))
+        client.captureError(Exception("now"))
+        client.hasOptedOut().join()
+        val props = events().last().getValue("props").jsonObject
+        assertEquals(JsonPrimitive("new"), props["\$release"])
+        assertEquals(JsonPrimitive("2"), props["\$app_version"])
+        assertEquals(read("run.json")["\$session_id"], props["\$session_id"])
+        client.close().join()
+    }
+
+    @Test fun nativeCrashContextWinsOverRunFile() {
+        val lacking = NativeCrash("SIG", "fault", 123, crash.frames, crash.modules, JsonObject(context - "\$release"))
+        for ((record, release) in listOf(lacking to "run", crash to "old")) {
+            start(config = options.copy(release = "run")).close().join()
+            val props = previousProps(Fake(43, record = record))
+            assertEquals(JsonPrimitive(release), props["\$release"])
+            assertEquals(JsonPrimitive("old"), props["\$session_id"])
+        }
+    }
+
+    @Test fun runFileFollowsSessionRotation() {
+        var now = 1_000_000L
+        val client = start(config = oldOptions, clock = { now })
+        client.foreground()
+        client.hasOptedOut().join()
+        val first = read("run.json")
+        dir.resolve("run.json").writeText(JsonObject(first + ("marker" to JsonPrimitive(1))).toString())
+        client.screen("home").join()
+        repeat(3) { client.track("tap$it") }
+        client.foreground()
+        client.hasOptedOut().join()
+        assertEquals(JsonPrimitive(1), read("run.json")["marker"])
+        now += 1_800_001L
+        client.foreground()
+        client.hasOptedOut().join()
+        val rotated = read("run.json")
+        assertFalse("marker" in rotated)
+        assertTrue(rotated["\$session_id"] != first["\$session_id"])
+        assertEquals(first["start"], rotated["start"])
+        client.close().join()
+        val props = previousProps(Fake(43, native = false, exit = ExitRecord("anr", "ANR", "blocked", 123)))
+        assertEquals(rotated["\$session_id"], props["\$session_id"])
+        assertEquals(JsonPrimitive("old"), props["\$release"])
+    }
+
+    @Test fun olderRunFileUsesNewRun() {
+        dir.resolve("run.json").writeText("""{"v":1,"pid":42,"start":5,"debugger":false}""")
+        val props = previousProps(Fake(43, native = false, exit = ExitRecord("anr", "ANR", "blocked", 123)))
+        assertEquals(JsonPrimitive("new"), props["\$release"])
+        assertEquals(JsonPrimitive("2"), props["\$app_version"])
+        assertEquals(read("run.json")["\$session_id"], props["\$session_id"])
     }
 }

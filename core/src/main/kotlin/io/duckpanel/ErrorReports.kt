@@ -133,6 +133,7 @@ internal class ErrorReports(
         screen: String? = null,
         previous: JsonObject? = null,
         probable: Boolean = false,
+        run: JsonObject? = null,
     ): JsonObject? {
         val report =
             buildJsonObject {
@@ -146,8 +147,9 @@ internal class ErrorReports(
                 if (modules != null) put("\$modules", modules)
                 put("\$trail", JsonArray(previous?.objects("\$trail") ?: trail.toList()))
                 put("\$environment", options.environment.ifEmpty { "production" }.capped())
-                options.release?.takeIf { it.isNotEmpty() }?.let { put("\$release", it.capped()) }
+                if (run == null) options.release?.takeIf { it.isNotEmpty() }?.let { put("\$release", it.capped()) }
                 if (screen != null) put("\$screen_name", screen)
+                run?.forEach { (key, value) -> if (key != "\$release" || (value as JsonPrimitive).content.isNotEmpty()) put(key, value) }
                 previous?.forEach { (key, value) -> if (key in crashFields && value is JsonPrimitive && value.isString) put(key, value) }
                 if (context != null) put("\$context", context)
             }

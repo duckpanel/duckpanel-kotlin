@@ -259,8 +259,8 @@ applies if the library is excluded or fails to load.
 
 Without a handler record, Android 12 and later can still supply a usable
 tombstone. Duckpanel then sends frames with `$mechanism` set to `signal`.
-Nothing from the crashed run survives, so the report has no screen and
-an empty `$trail`; its session and app version are the new run's.
+The report has no screen and an empty `$trail`, but it carries the
+crashed run's session, app version and release.
 Otherwise, as on Android 11, a matching
 `CRASH_NATIVE` [exit record](#anrs-and-exit-records) gives an `exit`
 report without frames. Below Android 11, the crash goes unreported.
@@ -325,7 +325,8 @@ match.
   deaths, package updates, freezer kills and unknown reasons.
 
 For exit reports, `$error_message` uses the record's description or, if absent, the reason
-name. Each death produces at most one report. A captured crash takes
+name. Exit reports and fatal `Hang` reports carry the crashed run's app
+version, release and session. Each death produces at most one report. A captured crash takes
 precedence over an exit record, which takes precedence over a saved hang.
 Below Android 11, only the watchdog can report a freeze. There are no
 ANR, OOM or exit records.
