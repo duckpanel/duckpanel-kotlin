@@ -510,6 +510,7 @@ class PerformanceTest {
                 "\$os_version",
                 "\$app_version",
                 "\$device_model",
+                "\$session_start",
                 "\$session_id",
             ),
             props.keys,

@@ -324,9 +324,9 @@ class DuckpanelClient internal constructor(
         run: JsonObject? = null,
     ): Boolean {
         val automatic = JsonObject(if (run == null) auto + ("\$session_id" to JsonPrimitive(session.id)) else auto - "\$app_version")
-        val fitted = fitReport(report, automatic, queue.registered) ?: return true
+        val fitted = fitReport(report, if (run == null) session.withMark(automatic) else automatic, queue.registered) ?: return true
         var saved = false
-        append("\$error", time, JsonObject(fitted - "\$attachments"), defaultTtl?.eventDays(time), mark = run == null) { saved = true }
+        append("\$error", time, JsonObject(fitted - "\$attachments"), defaultTtl?.eventDays(time)) { saved = true }
         return saved
     }
 
@@ -477,7 +477,7 @@ class DuckpanelClient internal constructor(
                     return@change
                 }
                 val report = errors.capture(throwable, context, time, fatal, currentScreen) ?: return@change
-                val automatic = JsonObject(auto + ("\$session_id" to JsonPrimitive(session.at(sessionClock()))))
+                val automatic = session.withMark(JsonObject(auto + ("\$session_id" to JsonPrimitive(session.at(sessionClock())))))
                 val fitted = fitReport(report, automatic, queue.registered)
                 if (fitted == null) {
                     options.warn("duckpanel: error report exceeds 64 KiB, ignored")
@@ -488,7 +488,7 @@ class DuckpanelClient internal constructor(
                 fun finish(props: JsonObject): JsonObject {
                     errors.record("\$error", JsonObject(emptyMap()), time)
                     publishContext()
-                    return append("\$error", time, props, defaultTtl?.eventDays(time), mark = true) {
+                    return append("\$error", time, props, defaultTtl?.eventDays(time)) {
                         if (crash) launch?.let { runCatching(it::markCrash).getOrElse { options.warn("duckpanel: crash mark failed") } }
                     }
                 }
@@ -873,7 +873,7 @@ class DuckpanelClient internal constructor(
         if (optedOut) return
         if (caller.keys.any { it.startsWith('$') }) return options.warn("duckpanel: reserved timing property, ignored")
         val time = System.currentTimeMillis()
-        val merged =
+        val properties =
             buildJsonObject {
                 for (key in listOf("\$platform", "\$os", "\$os_version", "\$app_version", "\$device_model")) {
                     auto[key]?.let { put(key, it) }
@@ -882,8 +882,9 @@ class DuckpanelClient internal constructor(
                 caller.forEach { (key, value) -> put(key, value) }
                 fields.forEach { (key, value) -> put(key, value) }
             }
+        val merged = if (summary) properties else session.withMark(properties)
         if (!summary) publishContext()
-        if (validEvent(event, merged, options::warn)) append(event, time, merged, defaultTtl?.eventDays(time), mark = !summary)
+        if (validEvent(event, merged, options::warn)) append(event, time, merged, defaultTtl?.eventDays(time))
     }
 
     private fun enqueue(
@@ -893,19 +894,20 @@ class DuckpanelClient internal constructor(
         time: Long,
     ) {
         if (optedOut) return
-        val merged =
+        val properties =
             buildJsonObject {
                 queue.registered.forEach { (key, value) -> put(key, value) }
                 auto.forEach { (key, value) -> put(key, value) }
                 put("\$session_id", session.at(sessionClock()))
                 props.forEach { (key, value) -> put(key, value) }
             }
+        val merged = session.withMark(properties)
         if (!validTrack(event, merged, options::warn)) return
         val custom = if (event.startsWith('$')) null else validTtl(ttl, time, options::warn)
         val days = listOfNotNull(defaultTtl, custom).minOfOrNull { it.eventDays(time) }
         errors.record(event, props, time)
         publishContext()
-        append(event, time, merged, days, mark = true)
+        append(event, time, merged, days)
     }
 
     private fun append(
@@ -913,11 +915,14 @@ class DuckpanelClient internal constructor(
         time: Long,
         merged: JsonObject,
         days: Int?,
-        mark: Boolean,
         onSaved: (() -> Unit)? = null,
     ): JsonObject {
-        val item = wireEvent(event, time, queue.distinct, if (mark) session.mark(merged) else merged, days)
+        val id = merged["\$session_id"]
+        // Another event may have queued while an error waited for attachments.
+        val props = if ("\$session_start" in merged && !session.peekMark(id)) JsonObject(merged - "\$session_start") else merged
+        val item = wireEvent(event, time, queue.distinct, props, days)
         queue.events.add(item)
+        if ("\$session_start" in props) session.commitMark(id)
         val dropped = queue.dropped
         queue.trim(cap)
         if (queue.dropped != dropped) attachments.sweep(queue)
@@ -1195,11 +1200,14 @@ internal class Session {
 
     private var marked: String? = null
 
-    fun mark(props: JsonObject): JsonObject {
-        if (marked == id || props["\$session_id"] != JsonPrimitive(id)) return props
-        marked = id
-        return JsonObject(props + ("\$session_start" to JsonPrimitive(true)))
+    fun peekMark(sessionId: JsonElement?) = marked != id && sessionId == JsonPrimitive(id)
+
+    fun commitMark(sessionId: JsonElement?) {
+        if (peekMark(sessionId)) marked = id
     }
+
+    fun withMark(props: JsonObject): JsonObject =
+        if (peekMark(props["\$session_id"])) JsonObject(props + ("\$session_start" to JsonPrimitive(true))) else props
 
     fun at(time: Long): String {
         if (time - (last ?: time) > 1800000L) id = UUID.randomUUID().toString()

@@ -1062,11 +1062,27 @@ class DeliveryTest {
         assertTrue(bodies.isEmpty() && warnings.isEmpty())
     }
 
+    @Test fun markSkipsEventRefusedForPropertyCount() {
+        val client = start()
+        client.track("too many", JsonObject((1..255).associate { "key$it" to JsonPrimitive(it) }))
+        // Five automatic properties make the session mark the 256th property.
+        client.track("one over", JsonObject((1..250).associate { "key$it" to JsonPrimitive(it) }))
+        client.track("accepted")
+        client.close().join()
+        val sent = events()
+        assertEquals(listOf(JsonPrimitive("accepted")), sent.map { it["event"] })
+        assertEquals(JsonPrimitive(true), sent.single().getValue("props").jsonObject["\$session_start"])
+        assertEquals(2, warnings.count { it.contains("255 properties") })
+    }
+
     @Test fun sessionStartAfterRefusalResetIdleAndRestart() {
         var clock = 0L
         val client = Duckpanel(sessionClock = { clock }).init("a&b", options().copy(beforeSend = { null }))
         client.track("")
         client.captureError(Exception("refused"))
+        client.optOut()
+        client.track("opted-out")
+        client.optIn()
         client.track("first")
         client.track("second")
         client.reset()
