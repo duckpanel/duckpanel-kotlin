@@ -30,8 +30,11 @@ class NativeRecordTest {
         signal: Int = 11,
         code: Int = 1,
         context: String = """{"screen":"é"}""",
+        frames: List<Long> = listOf(0x201a, 0x3000, 0x4000),
+        maps: String = this.maps,
     ) = "duckpanel-native 1\npid 42\ntid 43\nsignal $signal\ncode $code\nfault 0xab\ntime 1234\n" +
-        "context ${context.toByteArray().size}\n$context\nframe 0x201a\nframe 0x3000\nframe 0x4000\nframes-end\nmaps\n${maps}maps-end\n"
+        "context ${context.toByteArray().size}\n$context\n${frames.joinToString("") { "frame 0x${it.toString(16)}\n" }}" +
+        "frames-end\nmaps\n${maps}maps-end\n"
 
     private fun read(
         text: String,
@@ -65,6 +68,23 @@ class NativeRecordTest {
                     {"kind":"native","addr":"0x3000","module":1,"in_app":false}]""",
             ),
             crash.frames,
+        )
+    }
+
+    @Test fun thumbBitClearedFromArmReturnAddresses() {
+        val maps =
+            "1000-2000 r-xp 00000000 08:01 9 /libs/arm.so\n" +
+                "2000-3000 r-xp 00000000 08:01 9 /libs/arm64.so\n" +
+                "3000-4000 r-xp 00000000 08:01 9 /libs/x86.so\n"
+        val machines = mapOf("/libs/arm.so" to 40, "/libs/arm64.so" to 183, "/libs/x86.so" to 3)
+        val crash =
+            read(record(frames = listOf(0x1235, 0x1347, 0x1400, 0x2235, 0x3235), maps = maps)) { path, offset, limit ->
+                elf(machines[path] == 183, machines.getValue(path), path).drop(offset.toInt()).take(limit).toByteArray()
+            }!!
+        assertEquals(listOf("arm", "arm64", "x86"), crash.modules.map { it.jsonObject["arch"]!!.jsonPrimitive.content })
+        assertEquals(
+            listOf("0x1235", "0x1346", "0x1400", "0x2235", "0x3235"),
+            crash.frames.map { it.jsonObject["addr"]!!.jsonPrimitive.content },
         )
     }
 

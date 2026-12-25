@@ -7,6 +7,7 @@ import io.duckpanel.NativeCrash
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -89,7 +90,7 @@ internal class NativeRecord(
             val mappings = generateSequence(::line).takeWhile { !it.endsWith("maps-end") }.mapNotNull(::mapping).toList()
             val indices = mutableMapOf<Mapping, Pair<Int, Boolean>>()
             val headers = mutableMapOf<Mapping, Boolean>()
-            for (address in addresses) {
+            for ((i, address) in addresses.withIndex()) {
                 val hit = mappings.indexOfFirst { address >= it.start && address < it.end }
                 if (hit < 0) continue
                 val target = mappings[hit]
@@ -126,10 +127,13 @@ internal class NativeRecord(
                         )
                         modules.lastIndex to inApp(base.path, name, roots)
                     }
+                // A return address into Thumb code has bit 0 set; the server subtracts 1 from every frame after
+                // the first, so clear it to land in the call. ARM-mode addresses are 4-aligned; the pc never carries it.
+                val arm = i > 0 && (modules[index]["arch"] as? JsonPrimitive)?.content == "arm"
                 frames.add(
                     buildJsonObject {
                         put("kind", "native")
-                        put("addr", "0x${address.toString(16)}")
+                        put("addr", "0x${(if (arm) address and 1L.inv() else address).toString(16)}")
                         put("module", index)
                         put("in_app", app)
                     },

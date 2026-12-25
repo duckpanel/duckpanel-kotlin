@@ -245,7 +245,7 @@ it in `beforeSend`.
 | ABI | Stack captured by Duckpanel's handler |
 | --- | --- |
 | `arm64-v8a` | Full frame-pointer stack |
-| `armeabi-v7a` | Full frame-pointer stack in ARM mode. Thumb code (the NDK default) uses r7 instead of r11. Only the crashing program counter and link register are reliable. Extra frames may be wrong. |
+| `armeabi-v7a` | Full frame-pointer stack in ARM mode only. Thumb code (the NDK default) keeps its frame pointer in r7, but the handler follows r11, so on 32-bit ARM devices below Android 12 native stacks are expected to be very short: usually only the crashing program counter and the link register. Extra frames may be wrong. Android 12 and later normally use Android's own record and are unaffected. Duckpanel clears the Thumb bit from return addresses. 32-bit arm has not been run on a device or emulator. |
 | `x86`, `x86_64` | Only the crashing program counter |
 
 Even when Android supplies the stack, the crashed run's screen, session,

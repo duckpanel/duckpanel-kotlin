@@ -9,6 +9,7 @@
   - For `SIGABRT` with no in-app frame, the abort message replaces “Abort” in grouping.
   - Crashes previously reported as `exit` with type `CRASH_NATIVE` now use `signal` when Android supplies a stack.
   - The handler stopped before reaching five in-app frames and Android's record adds more.
+- On 32-bit arm, return addresses into Thumb code in Duckpanel's own native crash record no longer carry the Thumb bit, so the server names the calling line instead of the next instruction. 32-bit arm was not run on a device or emulator.
 - Native crash issues from Android 11 and older whose in-app frames included the app's compiled Java code (`base.odex`, `base.vdex`) re-group once after updating, because only the app's native libraries are in-app now.
 - Reports sent on the next launch about a crash, hang or exit now carry the crashed run's app version, release and session, also after an app update, and take no value or breadcrumb from the new run. Exit reports send an empty trail and fatal hangs send the hang's own trail. Values the crashed run did not save, for example after updating from an older version, are left out.
 - With error capture on, a freeze reaching `hangErrorMs` (default 2,000 ms) can report a `Hang` error with the main thread's stack on recovery or a fatal `Hang` on the next launch if the process dies. Set `performance.hangs = false` to disable both hang errors and `$hang`. Hang errors are untested on device.
