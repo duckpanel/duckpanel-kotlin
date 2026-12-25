@@ -1062,6 +1062,58 @@ class DeliveryTest {
         assertTrue(bodies.isEmpty() && warnings.isEmpty())
     }
 
+    @Test fun releaseCountsTowardPropertyLimitBeforeSessionCommit() {
+        val client = start(options().copy(release = "1"))
+        // Five automatic properties and the session mark leave 249 slots without a release.
+        client.track("too many", JsonObject((1..249).associate { "key$it" to JsonPrimitive(it) }))
+        client.track("accepted")
+        val props = reports(client).single()
+        assertEquals(JsonPrimitive(true), props["\$session_start"])
+        assertEquals(JsonPrimitive("1"), props["\$release"])
+        assertEquals(1, warnings.count { it.contains("255 properties") })
+    }
+
+    @Test fun releaseFieldsOnEventsAndSummaries() {
+        val opts = options().copy(release = "1", updateId = "2", environment = "staging")
+        val client = Duckpanel(monotonicClock = { now }).init("a&b", opts)
+        client.track("open")
+        client.identify("user")
+        client.recordAppStart(123.0, "cold")
+        client.recordFrame(12.0)
+        client.hasOptedOut().join()
+        now += 60000
+        client.checkDue()
+        client.captureError(Exception("broken"))
+        val sent = reports(client)
+        assertEquals(5, sent.size)
+        for (props in sent) {
+            assertEquals(JsonPrimitive("1"), props["\$release"])
+            assertEquals(JsonPrimitive("2"), props["\$update_id"])
+            assertEquals(JsonPrimitive("staging"), props["\$environment"])
+        }
+    }
+
+    @Test fun productionOmitsEmptyReleaseFieldsAndKeepsErrorEnvironment() {
+        val client = start(options().copy(release = "", updateId = ""))
+        client.track("open")
+        client.recordAppStart(123.0, "cold")
+        client.captureError(Exception("broken"))
+        val sent = reports(client)
+        assertEquals(listOf(null, null, JsonPrimitive("production")), sent.map { it["\$environment"] })
+        assertTrue(sent.none { "\$release" in it || "\$update_id" in it })
+    }
+
+    @Test fun oversizedUpdateIsValidatedAfterCallerOverrides() {
+        val client = start(options().copy(updateId = "x".repeat(8193)))
+        client.track("oversized")
+        client.recordAppStart(123.0, "cold")
+        client.track("override", JsonObject(mapOf("\$update_id" to JsonPrimitive("short"))))
+        val props = reports(client).single()
+        assertEquals(JsonPrimitive("short"), props["\$update_id"])
+        assertEquals(JsonPrimitive(true), props["\$session_start"])
+        assertEquals(2, warnings.count { it.contains("8192 bytes") })
+    }
+
     @Test fun markSkipsEventRefusedForPropertyCount() {
         val client = start()
         client.track("too many", JsonObject((1..255).associate { "key$it" to JsonPrimitive(it) }))

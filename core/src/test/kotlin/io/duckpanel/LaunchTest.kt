@@ -462,7 +462,7 @@ class LaunchTest {
         assertEquals(JsonPrimitive("exit"), event.getValue("props").jsonObject["\$mechanism"])
     }
 
-    private val oldOptions get() = options.copy(release = "old", appVersion = "1", environment = "staging")
+    private val oldOptions get() = options.copy(release = "old", updateId = "previous", appVersion = "1", environment = "staging")
 
     private fun previousProps(fake: Fake): JsonObject {
         start(fake).close().join()
@@ -486,6 +486,7 @@ class LaunchTest {
             assertTrue(session is JsonPrimitive && session.isString)
             val props = previousProps(fake)
             assertEquals(JsonPrimitive("old"), props["\$release"])
+            assertEquals(JsonPrimitive("previous"), props["\$update_id"])
             assertEquals(JsonPrimitive("staging"), props["\$environment"])
             assertEquals(JsonPrimitive("1"), props["\$app_version"])
             assertEquals(session, props["\$session_id"])

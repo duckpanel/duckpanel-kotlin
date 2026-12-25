@@ -51,6 +51,12 @@ internal class ErrorReports(
     private val options: DuckpanelOptions,
 ) {
     val environment = options.environment.ifEmpty { "production" }.capped()
+    val releaseFields =
+        buildJsonObject {
+            options.release?.takeIf { it.isNotEmpty() }?.let { put("\$release", it) }
+            options.updateId?.takeIf { it.isNotEmpty() }?.let { put("\$update_id", it) }
+            if (environment != "production") put("\$environment", options.environment)
+        }
     private val trail = ArrayDeque<JsonObject>()
 
     val crumbs: Collection<JsonObject> get() = trail
@@ -147,8 +153,10 @@ internal class ErrorReports(
                 put("\$frames", stack)
                 if (modules != null) put("\$modules", modules)
                 put("\$trail", JsonArray(previous?.objects("\$trail") ?: if (run == null) trail.toList() else emptyList()))
-                if (run == null) put("\$environment", environment)
-                if (run == null) options.release?.takeIf { it.isNotEmpty() }?.let { put("\$release", it.capped()) }
+                if (run == null) {
+                    releaseFields.forEach { (key, value) -> put(key, (value as JsonPrimitive).content.capped()) }
+                    put("\$environment", environment)
+                }
                 if (screen != null) put("\$screen_name", screen)
                 run?.forEach { (key, value) -> if (key != "\$release" || (value as JsonPrimitive).content.isNotEmpty()) put(key, value) }
                 previous?.forEach { (key, value) -> if (key in crashFields && value is JsonPrimitive && value.isString) put(key, value) }
@@ -165,7 +173,7 @@ internal class ErrorReports(
         if (hook != null && JsonObject(fields).bytes() > REPORT_BYTES) {
             fields.keys.retainAll(report.keys + "\$context")
         }
-        for (key in listOf("\$error_type", "\$error_message", "\$environment", "\$release")) {
+        for (key in listOf("\$error_type", "\$error_message", "\$environment", "\$release", "\$update_id")) {
             val value = fields[key] as? JsonPrimitive ?: continue
             fields[key] = JsonPrimitive(value.content.capped(if (key == "\$error_message") 8192 else 1024))
         }

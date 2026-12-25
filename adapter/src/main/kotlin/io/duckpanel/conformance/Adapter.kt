@@ -55,6 +55,7 @@ fun main() {
                     add("await_flush")
                     add("app_start")
                     add("session_start")
+                    add("release_on_events")
                     add("screen_load")
                     add("frames")
                     add("network")
@@ -194,6 +195,7 @@ private fun JsonObject.options(): DuckpanelOptions {
         ttl = get("ttl"),
         captureErrors = get("capture_errors")?.jsonPrimitive?.boolean ?: true,
         environment = get("environment")?.jsonPrimitive?.content ?: defaults.environment,
+        updateId = get("update_id")?.jsonPrimitive?.content,
         release = get("release")?.jsonPrimitive?.content,
         appVersion = get("app_version")?.jsonPrimitive?.content,
     )

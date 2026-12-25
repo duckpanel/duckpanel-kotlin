@@ -59,6 +59,7 @@ data class DuckpanelOptions(
     val noScreenshotOn: List<String> = emptyList(),
     val mask: Boolean = true,
     val beforeAttachment: ((AttachmentInfo) -> Boolean)? = null,
+    val updateId: String? = null,
     val logger: (String) -> Unit = { System.err.println(it) },
 ) {
     internal var requestTimeout = 30000L
@@ -265,7 +266,7 @@ class DuckpanelClient internal constructor(
             put("\$session_id", session.id)
             auto["\$app_version"]?.let { put("\$app_version", it) }
             put("\$environment", errors.environment)
-            options.release?.let { put("\$release", it) }
+            errors.releaseFields.forEach { (key, value) -> put(key, value) }
         }
 
     private fun publishContext() {
@@ -878,6 +879,7 @@ class DuckpanelClient internal constructor(
                 for (key in listOf("\$platform", "\$os", "\$os_version", "\$app_version", "\$device_model")) {
                     auto[key]?.let { put(key, it) }
                 }
+                errors.releaseFields.forEach { (key, value) -> put(key, value) }
                 if (!summary) put("\$session_id", session.at(sessionClock()))
                 caller.forEach { (key, value) -> put(key, value) }
                 fields.forEach { (key, value) -> put(key, value) }
@@ -898,6 +900,7 @@ class DuckpanelClient internal constructor(
             buildJsonObject {
                 queue.registered.forEach { (key, value) -> put(key, value) }
                 auto.forEach { (key, value) -> put(key, value) }
+                errors.releaseFields.forEach { (key, value) -> put(key, value) }
                 put("\$session_id", session.at(sessionClock()))
                 props.forEach { (key, value) -> put(key, value) }
             }
