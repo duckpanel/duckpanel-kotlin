@@ -901,6 +901,7 @@ class DuckpanelClient internal constructor(
                 queue.registered.forEach { (key, value) -> put(key, value) }
                 auto.forEach { (key, value) -> put(key, value) }
                 errors.releaseFields.forEach { (key, value) -> put(key, value) }
+                currentScreen?.let { put("\$screen_name", it) }
                 put("\$session_id", session.at(sessionClock()))
                 props.forEach { (key, value) -> put(key, value) }
             }

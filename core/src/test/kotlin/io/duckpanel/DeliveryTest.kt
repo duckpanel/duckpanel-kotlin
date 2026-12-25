@@ -1114,6 +1114,46 @@ class DeliveryTest {
         assertEquals(2, warnings.count { it.contains("8192 bytes") })
     }
 
+    @Test fun screenOnOrdinaryEventsAtQueueTime() {
+        val client = start()
+        client.track("a")
+        client.screen("Shop")
+        client.track("b")
+        client.screen("Cart")
+        client.track("c")
+        client.identify("user")
+        client.track("override", JsonObject(mapOf("\$screen_name" to JsonPrimitive("Custom"))))
+        client.close().join()
+        val sent = events()
+        assertEquals(listOf("a", "b", "c", "\$identify", "override"), sent.map { it.getValue("event").jsonPrimitive.content })
+        assertEquals(
+            listOf(null, JsonPrimitive("Shop"), JsonPrimitive("Cart"), JsonPrimitive("Cart"), JsonPrimitive("Custom")),
+            sent.map { it.getValue("props").jsonObject["\$screen_name"] },
+        )
+    }
+
+    @Test fun screenSetWhileOptedOutIsUsedAfterOptIn() {
+        val client = start()
+        client.optOut()
+        client.screen("Shop")
+        client.optIn()
+        client.track("a")
+        assertEquals(JsonPrimitive("Shop"), reports(client).single()["\$screen_name"])
+    }
+
+    @Test fun screenCountsTowardPropertyLimit() {
+        val client = start()
+        val props = JsonObject((1..250).associate { "key$it" to JsonPrimitive(it) })
+        client.track("first")
+        client.track("at limit", props)
+        client.screen("Shop")
+        client.track("over limit", props)
+        val sent = reports(client)
+        assertEquals(2, sent.size)
+        assertEquals(255, sent.last().size)
+        assertTrue(warnings.single().contains("255 properties"))
+    }
+
     @Test fun markSkipsEventRefusedForPropertyCount() {
         val client = start()
         client.track("too many", JsonObject((1..255).associate { "key$it" to JsonPrimitive(it) }))

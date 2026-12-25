@@ -55,6 +55,7 @@ fun main() {
                     add("await_flush")
                     add("app_start")
                     add("session_start")
+                    add("screen_on_events")
                     add("release_on_events")
                     add("screen_load")
                     add("frames")
