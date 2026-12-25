@@ -42,7 +42,7 @@ data class DuckpanelOptions(
     val maxQueuedEvents: Int = 10000,
     val optOutByDefault: Boolean = false,
     val ttl: JsonElement? = null,
-    val captureErrors: Boolean = false,
+    val captureErrors: Boolean = true,
     val environment: String = defaultProduction,
     val beforeSend: ((JsonObject) -> JsonObject?)? = null,
     val release: String? = null,

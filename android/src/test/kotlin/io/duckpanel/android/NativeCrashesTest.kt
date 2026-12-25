@@ -8,6 +8,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -58,6 +59,40 @@ class NativeCrashesTest {
         override fun uninstall() {
             stops++
             pushed = null
+        }
+    }
+
+    @Test fun defaultOptionsInstallChainingAndNativeHandlers() {
+        val original = Thread.getDefaultUncaughtExceptionHandler()
+        val calls = mutableListOf<Pair<Thread, Throwable>>()
+        val previous = Thread.UncaughtExceptionHandler { thread, error -> calls.add(thread to error) }
+        Thread.setDefaultUncaughtExceptionHandler(previous)
+        try {
+            var created = false
+            val client =
+                Duckpanel.init(
+                    app,
+                    "key",
+                    DuckpanelOptions("http://127.0.0.1:0"),
+                    nativeFactory = {
+                        created = true
+                        Recorder()
+                    },
+                    sessionClock = System::currentTimeMillis,
+                )
+            try {
+                assertTrue(created)
+                val handler = Thread.getDefaultUncaughtExceptionHandler()!!
+                assertNotSame(previous, handler)
+                val thread = Thread()
+                val failure = Exception("crash")
+                handler.uncaughtException(thread, failure)
+                assertEquals(listOf(thread to failure), calls)
+            } finally {
+                client.close().join()
+            }
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(original)
         }
     }
 

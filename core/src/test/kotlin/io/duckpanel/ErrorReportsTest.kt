@@ -17,9 +17,32 @@ import java.util.zip.GZIPInputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ErrorReportsTest {
+    @Test fun captureErrorsIsOnByDefault() {
+        assertTrue(DuckpanelOptions().captureErrors)
+    }
+
+    @Test fun plainJvmDefaultLeavesUncaughtHandlerAlone(
+        @TempDir dir: File,
+    ) {
+        val original = Thread.getDefaultUncaughtExceptionHandler()
+        val previous = Thread.UncaughtExceptionHandler { _, _ -> }
+        Thread.setDefaultUncaughtExceptionHandler(previous)
+        try {
+            val client = Duckpanel().init("key", DuckpanelOptions("http://127.0.0.1:1", storageDirectory = dir))
+            try {
+                assertSame(previous, Thread.getDefaultUncaughtExceptionHandler())
+            } finally {
+                client.close().join()
+            }
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(original)
+        }
+    }
+
     @Test fun exceptionMechanismOnWire(
         @TempDir dir: File,
     ) {
