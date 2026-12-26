@@ -361,8 +361,9 @@ class UploadTest {
 
     @Test fun android() {
         assumeTrue(System.getenv("ANDROID_HOME") != null, "ANDROID_HOME unset")
-        dir.resolve("gradle.properties").writeText("android.builder.sdkDownload=false")
-        dir.resolve("settings.gradle").writeText(
+        val root = dir.resolve("app-root").apply { mkdir() }
+        root.resolve("gradle.properties").writeText("android.builder.sdkDownload=false")
+        root.resolve("settings.gradle").writeText(
             """
             pluginManagement {
                 repositories { google(); mavenCentral(); gradlePluginPortal() }
@@ -381,7 +382,7 @@ class UploadTest {
                 .withPluginClasspath()
                 .pluginClasspath
                 .joinToString { "'${it.invariantSeparatorsPath}'" }
-        val build = dir.resolve("build.gradle")
+        val build = root.resolve("build.gradle")
         build.writeText(
             """
             buildscript { dependencies { classpath files($paths) } }
@@ -398,11 +399,11 @@ class UploadTest {
             }
             """.trimIndent(),
         )
-        writeFixtures(dir.resolve("src/main/jniLibs"))
-        val source = dir.resolve("src/main/java/fixture/shop/Basket.java")
+        writeFixtures(root.resolve("src/main/jniLibs"))
+        val source = root.resolve("src/main/java/fixture/shop/Basket.java")
         source.parentFile.mkdirs()
         source.writeText("package fixture.shop; public class Basket extends android.app.Activity {}")
-        dir.resolve("src/main/AndroidManifest.xml").writeText(
+        root.resolve("src/main/AndroidManifest.xml").writeText(
             """
             <manifest xmlns:android="http://schemas.android.com/apk/res/android">
                 <application><activity android:name=".Basket"/></application>
@@ -437,7 +438,7 @@ class UploadTest {
 
         assumeTrue(runCatching { git("--version") }.isSuccess, "git unavailable")
         git("init", "-b", "main")
-        git("add", "settings.gradle", "build.gradle", "gradle.properties", "src")
+        git("add", "app-root")
         val firstCommit = commit("Initial")
         git("remote", "add", "origin", "git@github.com:acme/app.git")
 
@@ -471,7 +472,7 @@ class UploadTest {
                 GradleRunner
                     .create()
                     .withTestKitDir(File(System.getProperty("fixtureHome")))
-                    .withProjectDir(dir)
+                    .withProjectDir(root)
                     .withEnvironment(environment)
                     .withArguments("--offline", "--configuration-cache", level, "assemble$variant")
             val result = if (fails) runner.buildAndFail() else runner.build()
@@ -497,7 +498,7 @@ class UploadTest {
         val upload = ":duckpanelUploadSymbolsRelease"
         assertEquals(listOf(register, upload), first.tasks.map { it.path }.filter { it == register || it == upload })
         assertBothUploads(4)
-        val mapping = dir.resolve("build/outputs/mapping/release/mapping.txt").readBytes()
+        val mapping = root.resolve("build/outputs/mapping/release/mapping.txt").readBytes()
         assertContains(mapping.decodeToString(), "# pg_map_id: ")
         val fingerprint = MessageDigest.getInstance("SHA-256").digest(mapping).toHexString()
         assertContentEquals(mapping, bodies["PUT /v1/symbols?name=mapping.txt&fingerprint=$fingerprint"])
@@ -561,6 +562,13 @@ class UploadTest {
         )
         assertContains(assemble("FreeRelease").output, "duckpanel: release 1.4.0-free (212) registered")
         assertRelease(secondCommit, "1.4.0-free%20%28212%29")
+
+        git("rm", "-r", "--cached", "-q", "app-root")
+        commit("Untrack project")
+        val sha = "c".repeat(40)
+        environment["GITHUB_SHA"] = sha
+        assemble("FreeRelease")
+        assertEquals(mapOf("commit" to sha), JsonSlurper().parseText(releases.single().second))
     }
 }
 

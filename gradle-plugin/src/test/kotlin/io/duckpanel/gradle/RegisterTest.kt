@@ -16,7 +16,9 @@ class RegisterTest {
     private val calls = CopyOnWriteArrayList<String>()
     private val messages = mutableListOf<String>()
     private val warnings = mutableListOf<String>()
-    private var commands = 0
+    private val commands = mutableListOf<String>()
+
+    @Volatile private var tracked = true
 
     @Volatile private var status = 201
     private val server =
@@ -30,7 +32,7 @@ class RegisterTest {
                     check(x.requestHeaders.getFirst("Content-Type") == "application/json")
                     check(x.requestHeaders.getFirst("Content-Length") == body.size.toString())
                     val expected = mapOf("branch" to "main", "commit" to "a".repeat(40), "repository" to "https://github.com/acme/app")
-                    check(JsonSlurper().parse(body) == expected)
+                    check(JsonSlurper().parse(body) == if (tracked) expected else mapOf("branch" to "main"))
                     if (status == 302) x.responseHeaders.add("Location", "/target")
                     x.sendResponseHeaders(status, -1)
                 }
@@ -48,8 +50,9 @@ class RegisterTest {
         limit: Long = 10000,
     ) {
         fun git(command: String): String? {
-            commands++
+            commands.add(command)
             return when (command) {
+                "rev-parse HEAD:./" -> if (tracked) "b".repeat(40) else null
                 "rev-parse HEAD" -> "A".repeat(40)
                 "branch --show-current" -> null
                 "config --get remote.origin.url" -> "git@github.com:acme/app.git"
@@ -65,7 +68,7 @@ class RegisterTest {
             assertEquals("duckpanel: no DUCKPANEL_UPLOAD_TOKEN, release not registered", messages.single())
             messages.clear()
         }
-        assertEquals(0, commands)
+        assertTrue(commands.isEmpty())
         register(emptyList())
         assertEquals("duckpanel: no version name, release not registered", messages.single())
         assertTrue(warnings.isEmpty())
@@ -74,6 +77,13 @@ class RegisterTest {
         register(listOf("🚀".repeat(201)))
         assertEquals(2, warnings.size)
         assertTrue(calls.isEmpty())
+    }
+
+    @Test fun untrackedProject() {
+        tracked = false
+        register()
+        assertEquals(listOf("rev-parse HEAD:./"), commands)
+        assertEquals("duckpanel: release app/[redacted] registered", messages.single())
     }
 
     @Test fun distinctNames() {

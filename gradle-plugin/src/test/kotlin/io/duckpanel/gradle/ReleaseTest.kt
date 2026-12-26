@@ -42,7 +42,12 @@ class ReleaseTest {
         for (case in cases("sources")) {
             fun fields(key: String) = case[key] as Map<String, String>
 
-            assertEquals(case["expect"], releaseSources(fields("options"), fields("git"), fields("env")))
+            val git = case["git"] as Map<String, Any?>
+            val answers =
+                gitAnswers(git["tracked"] != false) {
+                    for ((key, value) in git) if (value is String) put(key, value)
+                }
+            assertEquals(case["expect"], releaseSources(fields("options"), answers, fields("env")))
         }
 
         fun expand(value: Any?) =

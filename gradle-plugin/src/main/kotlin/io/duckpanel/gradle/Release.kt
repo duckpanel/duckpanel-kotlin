@@ -61,6 +61,11 @@ private fun String?.nonempty() = this?.takeIf { it.isNotEmpty() }
 
 private fun String?.commitHash() = this?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}([0-9a-fA-F]{24})?")) }?.lowercase()
 
+internal fun gitAnswers(
+    tracked: Boolean,
+    read: MutableMap<String, String>.() -> Unit,
+): Map<String, String> = if (tracked) buildMap(read) else emptyMap()
+
 internal fun releaseSources(
     options: Map<String, String>,
     git: Map<String, String>,
@@ -111,7 +116,7 @@ internal fun registerRelease(
     val base = releaseBase(address) ?: return warn("duckpanel: invalid address, release not registered")
     val body by lazy {
         val answers =
-            buildMap {
+            gitAnswers(git("rev-parse HEAD:./") != null) {
                 git("rev-parse HEAD")?.let { put("commit", it) }
                 git("branch --show-current")?.let { put("branch", it) }
                 git("config --get remote.origin.url")?.let { put("repository", it) }

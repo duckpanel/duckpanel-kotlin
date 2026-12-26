@@ -38,7 +38,7 @@ private fun configureAndroid(project: Project) {
         val suffix = variant.name.replaceFirstChar { it.uppercaseChar() }
         val registration =
             project.tasks.register("duckpanelRegisterRelease$suffix", RegisterRelease::class.java) { task ->
-                task.folder.set(project.projectDir)
+                task.folder.set(project.rootProject.projectDir)
                 task.endpoint.set(settings.url)
                 for (output in variant.outputs) {
                     task.names.add(
