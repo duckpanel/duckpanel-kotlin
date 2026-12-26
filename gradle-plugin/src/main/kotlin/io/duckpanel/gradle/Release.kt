@@ -71,7 +71,7 @@ internal fun releaseSources(
     val server = env["GITHUB_SERVER_URL"].nonempty()
     val repo = env["GITHUB_REPOSITORY"].nonempty()
     val fallback = if (server != null && repo != null) "${server.trimEnd('/')}/$repo" else env["CI_PROJECT_URL"]
-    val remote = options["repository"].nonempty() ?: git["repository"] ?: fallback
+    val remote = options["repository"].nonempty() ?: git["repository"].nonempty() ?: fallback
     val commit = options["commit"].nonempty() ?: git["commit"].commitHash() ?: first(commitVariables).commitHash()
     val branch = options["branch"].nonempty() ?: git["branch"].nonempty() ?: first(branchVariables)
     return buildMap {
@@ -89,3 +89,48 @@ internal fun releaseBody(values: Map<String, Any?>): String =
                 value.codePointCount(0, value.length) in 1..500
         },
     )
+
+internal fun releaseBase(address: String): String? {
+    val uri = runCatching { URI.create(address) }.getOrNull() ?: return null
+    if (uri.scheme?.lowercase() !in listOf("http", "https") || uri.host == null || uri.query != null || uri.fragment != null) return null
+    return address.trimEnd('/')
+}
+
+internal fun registerRelease(
+    names: List<String>,
+    address: String,
+    token: String?,
+    git: (String) -> String?,
+    env: Map<String, String>,
+    log: (String) -> Unit,
+    warn: (String) -> Unit,
+    limit: Long = 10000,
+) {
+    if (token.isNullOrBlank()) return log("duckpanel: no DUCKPANEL_UPLOAD_TOKEN, release not registered")
+    if (names.isEmpty()) return log("duckpanel: no version name, release not registered")
+    val base = releaseBase(address) ?: return warn("duckpanel: invalid address, release not registered")
+    val body by lazy {
+        val answers =
+            buildMap {
+                git("rev-parse HEAD")?.let { put("commit", it) }
+                git("branch --show-current")?.let { put("branch", it) }
+                git("config --get remote.origin.url")?.let { put("repository", it) }
+            }
+        releaseBody(releaseSources(emptyMap(), answers, env))
+    }
+    for (name in names.distinct()) {
+        val path = releasePath(name)
+        if (path == null) {
+            warn("duckpanel: invalid release name, release not registered")
+            continue
+        }
+        val safe = name.replace(token, "[redacted]").replace('\r', ' ').replace('\n', ' ')
+        val prefix = "duckpanel: release $safe"
+        val code = runCatching { putRelease(base + path, token, body, limit) }.getOrNull()
+        when (code) {
+            null -> warn("$prefix not registered")
+            in 200..299 -> log("$prefix registered")
+            else -> warn("$prefix not registered (HTTP $code)")
+        }
+    }
+}

@@ -13,6 +13,9 @@ import java.net.URI
 import java.net.URLEncoder
 import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPOutputStream
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -102,11 +105,31 @@ private data class Reply(
             ?.replace(key, "[redacted]") ?: "unknown"
 }
 
+internal fun putRelease(
+    url: String,
+    key: String,
+    json: String,
+    limit: Long,
+): Int {
+    // Bound DNS, connect, TLS, write and read together. Interrupt alone cannot stop socket I/O.
+    val active = AtomicReference<Socket>()
+    val attempt = FutureTask { request(url, key, null, json.toByteArray(), active).code }
+    Thread(attempt).apply { isDaemon = true }.start()
+    try {
+        return attempt.get(limit, TimeUnit.MILLISECONDS)
+    } finally {
+        attempt.cancel(true)
+        active.get()?.close()
+    }
+}
+
 // Keep Authorization out of JDK HTTP traces forwarded by Gradle at --debug.
 private fun request(
     url: String,
     key: String,
     body: File?,
+    json: ByteArray? = null,
+    active: AtomicReference<Socket>? = null,
 ): Reply {
     val uri = URI.create(url)
     val host = uri.host ?: throw IOException()
@@ -126,6 +149,8 @@ private fun request(
             else -> InetSocketAddress(host, port)
         }
     Socket(if (httpProxy) Proxy.NO_PROXY else proxy).use { socket ->
+        active?.set(socket)
+        if (active != null && Thread.currentThread().isInterrupted) throw IOException()
         socket.connect(target, 10000)
         socket.soTimeout = 30000
         if (tls && httpProxy) {
@@ -137,10 +162,13 @@ private fun request(
             val path = uri.rawPath.ifEmpty { "/" } + (uri.rawQuery?.let { "?$it" } ?: "")
             val resource = if (httpProxy && !tls) "http://$authority$path" else path
             val out = it.getOutputStream().buffered()
-            val method = if (body == null) "GET" else "PUT"
+            val method = if (body == null && json == null) "GET" else "PUT"
             out.send("$method $resource HTTP/1.1\r\nHost: $authority\r\nUser-Agent: duckpanel-gradle\r\n")
             out.send("Authorization: Bearer $key\r\nConnection: close\r\n")
-            if (body == null) {
+            if (json != null) {
+                out.send("Content-Type: $RELEASE_CONTENT_TYPE\r\nContent-Length: ${json.size}\r\n\r\n")
+                out.write(json)
+            } else if (body == null) {
                 out.send("\r\n")
             } else {
                 out.send("Transfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n")

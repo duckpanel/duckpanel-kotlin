@@ -20,6 +20,11 @@ class ReleaseTest {
 
         fun cases(key: String): List<Map<String, Any?>> = (data[key] as List<Map<String, Any?>>).also { assertTrue(it.isNotEmpty(), key) }
 
+        for (case in cases("addresses")) {
+            assertEquals(case["base"], releaseBase(case["address"] as String))
+        }
+        val env = mapOf("CI_PROJECT_URL" to "https://example.com/app")
+        assertEquals(env["CI_PROJECT_URL"], releaseSources(emptyMap(), mapOf("repository" to ""), env)["repository"])
         for (case in cases("paths")) {
             assertEquals(case["path"], releasePath(case["release"] as String))
         }

@@ -177,6 +177,13 @@ class UploadTest {
         return output
     }
 
+    @Test fun registrationTrace() {
+        server.createContext("/v1/releases/") { x ->
+            x.use { x.sendResponseHeaders(201, -1) }
+        }
+        assertContains(childUpload(url, "-Dregister=true"), "release [redacted] registered")
+    }
+
     @Test fun headerTrace() {
         val output = childUpload(url, "-DrepeatAfterGc=true")
         assertContains(output, "lib.so uploaded")
@@ -426,6 +433,10 @@ class UploadTest {
 }
 
 fun main(args: Array<String>) {
+    if (java.lang.Boolean.getBoolean("register")) {
+        return registerRelease(listOf(args[3]), args[2], args[3], { null }, emptyMap(), ::println, ::println)
+    }
+
     fun send() = upload(File(args[0]), File(args[1]), args[2], args[3], ::println, ::println) {}
 
     send()
