@@ -34,7 +34,7 @@ Both modules use `Duckpanel.DEFAULT_ENDPOINT` (`https://ingest.duckpanel.io`) by
 Meets Duckpanel contract 1.3. See the [conformance report](docs/conformance/contract-1.3.txt).
 
 - [Android](android/README.md) supports API 24 and later, app-private storage, background flushing and optional uncaught exception capture.
-- The `io.duckpanel.android` Gradle plugin uploads unstripped [native symbols](android/README.md#readable-native-crashes) and [R8 mapping files](android/README.md#obfuscated-builds-r8) after release builds. Upload failures never fail the build.
+- The `io.duckpanel.android` Gradle plugin [registers the release](android/README.md#releases) and uploads unstripped [native symbols](android/README.md#readable-native-crashes) and [R8 mapping files](android/README.md#obfuscated-builds-r8) after release builds. Upload failures never fail the build.
 - The JVM 17 core supports manual error capture. JVM applications manage lifecycle callbacks. The instructions below cover the standalone core.
 
 By default, Android reports uncaught exceptions, native crashes, hang errors, ANRs and abnormal exits. To turn off automatic reporting, pass `DuckpanelOptions(captureErrors = false)`. This option has no effect on the plain JVM core, which supports only manual capture.

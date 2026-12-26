@@ -380,6 +380,49 @@ precedence over an exit record, which takes precedence over a saved hang.
 Below Android 11, only the watchdog can report a freeze. There are no
 ANR, OOM or exit records.
 
+## Releases
+
+After `assemble<Variant>` or `bundle<Variant>`, the `io.duckpanel.android`
+Gradle plugin registers the release with the server. It runs for the build
+types in `duckpanel.buildTypes` (default `release`), never for `debug`.
+For each variant, including flavored builds, it registers each distinct
+release name once across all splits.
+It writes nothing into the app.
+
+The default name is `<versionName> (<versionCode>)`, the same text the SDK
+sends as `$release`. To register another name, set `DUCKPANEL_RELEASE` in
+the build environment. If you pass your own `release` or `appVersion` to
+`init`, you must set `DUCKPANEL_RELEASE` to the exact `$release` the app
+sends or the names won't match. With only `appVersion`, include the build
+number in parentheses. Names over 200 characters aren't registered.
+
+Set `DUCKPANEL_UPLOAD_TOKEN` in the build environment. The plugin never
+prints the token. As with symbol uploads, the plugin checks
+`duckpanel { url = "..." }` first, then `DUCKPANEL_URL`, then uses the
+hosted default. Neither `uploadSymbols = false` nor
+`DUCKPANEL_UPLOAD_SYMBOLS=false` stops registration.
+
+The plugin sends the commit, branch and repository address with the name.
+It reads them from `git` at task execution time, using the `origin` remote,
+only if the repository tracks the project folder. A tracked subfolder works.
+Without Git data, it uses CI variables such as `GITHUB_SHA` or `CI_COMMIT_SHA`.
+A detached checkout has no current branch, so the plugin looks for
+`GITHUB_HEAD_REF` or `CI_COMMIT_BRANCH` among other variables. It leaves out
+missing details and removes credentials from the remote address before sending.
+
+Each request gets one attempt of at most 10 seconds, with no retry.
+A failure prints one warning and never fails the build. A successful registration looks like this.
+
+```text
+duckpanel: release 1.4.0 (212) registered
+```
+
+Without a token the registration task sends nothing and prints one line.
+
+```text
+duckpanel: no DUCKPANEL_UPLOAD_TOKEN, release not registered
+```
+
 ## Readable native crashes
 
 To see function names for your own libraries, apply the Gradle plugin in
@@ -395,7 +438,7 @@ plugins {
 
 By default the plugin runs only for the `release` build type, after
 `assemble<Variant>` or `bundle<Variant>`. To select other build types,
-use `duckpanel { buildTypes = setOf("release", "staging") }`. Disable it
+use `duckpanel { buildTypes = setOf("release", "staging") }`. Disable symbol uploads
 with `duckpanel { uploadSymbols = false }` or the environment variable
 `DUCKPANEL_UPLOAD_SYMBOLS=false`.
 
