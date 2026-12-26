@@ -383,7 +383,8 @@ ANR, OOM or exit records.
 ## Releases
 
 After `assemble<Variant>` or `bundle<Variant>`, the `io.duckpanel.android`
-Gradle plugin registers the release with the server. It runs for the build
+Gradle plugin registers the release with the server in the task
+`duckpanelRegisterRelease<Variant>`. It runs for the build
 types in `duckpanel.buildTypes` (default `release`), never for `debug`.
 For each variant, including flavored builds, it registers each distinct
 release name once across all splits.
@@ -395,6 +396,9 @@ the build environment. If you pass your own `release` or `appVersion` to
 `init`, you must set `DUCKPANEL_RELEASE` to the exact `$release` the app
 sends or the names won't match. With only `appVersion`, include the build
 number in parentheses. Names over 200 characters aren't registered.
+Without a `versionName` and without `DUCKPANEL_RELEASE`, nothing is
+registered and the build prints
+`duckpanel: no version name, release not registered`.
 
 Set `DUCKPANEL_UPLOAD_TOKEN` in the build environment. The plugin never
 prints the token. As with symbol uploads, the plugin checks
@@ -404,7 +408,8 @@ hosted default. Neither `uploadSymbols = false` nor
 
 The plugin sends the commit, branch and repository address with the name.
 It reads them from `git` at task execution time, using the `origin` remote,
-only if the repository tracks the project folder. A tracked subfolder works.
+only if the repository tracks the root project folder. A root project in a
+subfolder of its repository works.
 Without Git data, it uses CI variables such as `GITHUB_SHA` or `CI_COMMIT_SHA`.
 A detached checkout has no current branch, so the plugin looks for
 `GITHUB_HEAD_REF` or `CI_COMMIT_BRANCH` among other variables. It leaves out
