@@ -3,7 +3,10 @@ package io.duckpanel.gradle
 import com.sun.net.httpserver.HttpServer
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
+import groovy.json.JsonSlurper
+import org.gradle.testkit.runner.BuildResult
 import org.gradle.testkit.runner.GradleRunner
+import org.gradle.testkit.runner.TaskOutcome
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -26,6 +29,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class UploadTest {
     @TempDir lateinit var dir: File
@@ -357,6 +361,7 @@ class UploadTest {
 
     @Test fun android() {
         assumeTrue(System.getenv("ANDROID_HOME") != null, "ANDROID_HOME unset")
+        dir.resolve("gradle.properties").writeText("android.builder.sdkDownload=false")
         dir.resolve("settings.gradle").writeText(
             """
             pluginManagement {
@@ -385,6 +390,10 @@ class UploadTest {
             android {
                 namespace='fixture.shop'
                 compileSdk=37
+                defaultConfig {
+                    versionName "1.4.0"
+                    versionCode 212
+                }
                 buildTypes { release { minifyEnabled true } }
             }
             """.trimIndent(),
@@ -401,34 +410,157 @@ class UploadTest {
             """.trimIndent(),
         )
 
+        fun git(vararg args: String): String {
+            val builder = ProcessBuilder("git", *args).directory(dir).redirectErrorStream(true)
+            builder.environment()["GIT_CONFIG_GLOBAL"] = dir.resolve("empty.gitconfig").path
+            val process = builder.start()
+            val output = process.inputStream.bufferedReader().readText()
+            assertEquals(0, process.waitFor(), output)
+            return output.trim()
+        }
+
+        fun commit(message: String): String {
+            git(
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                message,
+            )
+            return git("rev-parse", "HEAD").also { assertTrue(it.matches(Regex("[0-9a-f]{40}"))) }
+        }
+
+        assumeTrue(runCatching { git("--version") }.isSuccess, "git unavailable")
+        git("init", "-b", "main")
+        git("add", "settings.gradle", "build.gradle", "gradle.properties", "src")
+        val firstCommit = commit("Initial")
+        git("remote", "add", "origin", "git@github.com:acme/app.git")
+
+        val releases = mutableListOf<Pair<String, String>>()
+        var status = 201
+        server.createContext("/v1/releases/") { x ->
+            x.use {
+                val request = "${x.requestMethod} ${x.requestURI}"
+                calls.add(request)
+                check(x.requestHeaders.getFirst("Authorization") == "Bearer $token")
+                check(x.requestHeaders.getFirst("Content-Type") == "application/json")
+                releases.add(request to x.requestBody.bufferedReader().readText())
+                x.sendResponseHeaders(status, -1)
+            }
+        }
+        val environment = System.getenv().toMutableMap()
+        environment.keys.removeAll(commitVariables + branchVariables + listOf("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "CI_PROJECT_URL"))
+        environment.remove("DUCKPANEL_RELEASE")
+        environment["DUCKPANEL_UPLOAD_TOKEN"] = token
+        environment["DUCKPANEL_URL"] = url
+        environment["DUCKPANEL_UPLOAD_SYMBOLS"] = "true"
+
         fun assemble(
             variant: String,
-            level: String,
-            enabled: String = "true",
-        ) = GradleRunner
-            .create()
-            .withTestKitDir(File(System.getProperty("fixtureHome")))
-            .withProjectDir(dir)
-            .withEnvironment(
-                System.getenv() + mapOf("DUCKPANEL_UPLOAD_TOKEN" to token, "DUCKPANEL_URL" to url, "DUCKPANEL_UPLOAD_SYMBOLS" to enabled),
-            ).withArguments("--offline", "--configuration-cache", level, "assemble$variant")
-            .build()
-            .also { assertFalse(token in it.output) }
-        assertContains(assemble("Release", "--info").output, "Configuration cache entry stored")
-        assertBothUploads(3)
+            level: String = "--info",
+            fails: Boolean = false,
+        ): BuildResult {
+            calls.clear()
+            releases.clear()
+            val runner =
+                GradleRunner
+                    .create()
+                    .withTestKitDir(File(System.getProperty("fixtureHome")))
+                    .withProjectDir(dir)
+                    .withEnvironment(environment)
+                    .withArguments("--offline", "--configuration-cache", level, "assemble$variant")
+            val result = if (fails) runner.buildAndFail() else runner.build()
+            assertFalse(token in result.output)
+            return result
+        }
+
+        fun assertRelease(
+            hash: String,
+            name: String = "1.4.0%20%28212%29",
+        ) {
+            val (request, body) = releases.single()
+            assertEquals("PUT /v1/releases/$name", request)
+            val expected = mapOf("commit" to hash, "branch" to "main", "repository" to "https://github.com/acme/app")
+            assertEquals(expected, JsonSlurper().parseText(body))
+        }
+
+        val first = assemble("Release")
+        assertContains(first.output, "Configuration cache entry stored")
+        assertContains(first.output, "duckpanel: release 1.4.0 (212) registered")
+        assertRelease(firstCommit)
+        val register = ":duckpanelRegisterReleaseRelease"
+        val upload = ":duckpanelUploadSymbolsRelease"
+        assertEquals(listOf(register, upload), first.tasks.map { it.path }.filter { it == register || it == upload })
+        assertBothUploads(4)
         val mapping = dir.resolve("build/outputs/mapping/release/mapping.txt").readBytes()
         assertContains(mapping.decodeToString(), "# pg_map_id: ")
         val fingerprint = MessageDigest.getInstance("SHA-256").digest(mapping).toHexString()
         assertContentEquals(mapping, bodies["PUT /v1/symbols?name=mapping.txt&fingerprint=$fingerprint"])
         worker = false
         state = null
+        val secondCommit = commit("Next")
+        assertFalse(firstCommit == secondCommit)
         val output = assemble("Release", "--debug").output
         assertContains(output, "Configuration cache entry reused")
         assertContains(output, "not set up")
-        assertNull(assemble("Debug", "--info").task(":duckpanelUploadSymbolsDebug"))
-        assertNull(assemble("Release", "--info", "false").task(":duckpanelUploadSymbolsRelease"))
+        assertRelease(secondCommit)
+
+        fun assertDebug() {
+            val debug = assemble("Debug")
+            assertNull(debug.task(":duckpanelUploadSymbolsDebug"))
+            assertNull(debug.task(":duckpanelRegisterReleaseDebug"))
+            assertTrue(calls.isEmpty())
+        }
+
+        assertDebug()
+        environment["DUCKPANEL_RELEASE"] = "custom"
+        assertDebug()
+        assemble("Release")
+        assertRelease(secondCommit, "custom")
+        environment.remove("DUCKPANEL_RELEASE")
+        environment["DUCKPANEL_UPLOAD_SYMBOLS"] = "false"
+        assertNull(assemble("Release").task(upload))
+        assertRelease(secondCommit)
+        environment["DUCKPANEL_UPLOAD_SYMBOLS"] = "true"
+        environment.remove("DUCKPANEL_UPLOAD_TOKEN")
+        val missing = assemble("Release").output
+        assertContains(missing, "duckpanel: no DUCKPANEL_UPLOAD_TOKEN, release not registered")
+        assertContains(missing, "duckpanel: no DUCKPANEL_UPLOAD_TOKEN, symbol files not uploaded")
+        assertTrue(calls.isEmpty())
+        environment["DUCKPANEL_UPLOAD_TOKEN"] = token
+
+        val original = source.readText()
+        source.appendText(" invalid")
+        val failed = assemble("Release", fails = true)
+        assertEquals(TaskOutcome.FAILED, failed.task(":compileReleaseJavaWithJavac")?.outcome)
+        assertNull(failed.task(register))
+        assertTrue(calls.none { "/v1/releases/" in it })
+        source.writeText(original)
+
         build.appendText("\nduckpanel { uploadSymbols = false }")
-        assertNull(assemble("Release", "--info").task(":duckpanelUploadSymbolsRelease"))
+        assertNull(assemble("Release").task(upload))
+        assertRelease(secondCommit)
+        status = 500
+        val warning = assemble("Release").output.lines().filter { "duckpanel: release" in it }
+        assertEquals(listOf("duckpanel: release 1.4.0 (212) not registered (HTTP 500)"), warning)
+        assertRelease(secondCommit)
+
+        status = 201
+        build.appendText(
+            """
+            android {
+                flavorDimensions += "tier"
+                productFlavors { free { dimension "tier"; versionNameSuffix "-free" } }
+            }
+            """,
+        )
+        assertContains(assemble("FreeRelease").output, "duckpanel: release 1.4.0-free (212) registered")
+        assertRelease(secondCommit, "1.4.0-free%20%28212%29")
     }
 }
 
