@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Android Gradle plugin now sends commit details when registering releases. Set `DUCKPANEL_UPLOAD_COMMITS=false` to skip the list.
 - Android events without a `release` option now carry `$release` "<versionName> (<versionCode>)", $error included.
 - Debuggable Android builds now send `$environment` "development" on every event (was only on errors).
 - DuckpanelOptions gains `updateId` and `frustration` just before `logger`. Kotlin callers using named arguments or a trailing logger lambda need no change; code passing every argument by position, and Java code calling the full constructor, must add the two arguments before `logger`. Recompile code built against the previous version.

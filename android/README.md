@@ -415,8 +415,18 @@ A detached checkout has no current branch, so the plugin looks for
 `GITHUB_HEAD_REF` or `CI_COMMIT_BRANCH` among other variables. It leaves out
 missing details and removes credentials from the remote address before sending.
 
-Each request gets one attempt of at most 10 seconds, with no retry.
-A failure prints one warning and never fails the build. A successful registration looks like this.
+With an upload token and a project tracked by Git, registration also sends
+commits since the last registered release on the branch. This includes commit
+IDs, author names and email addresses, timestamps, messages up to 4,000
+characters and changed file names. It never sends file contents or diffs.
+The server keeps only a hash of each email address. Set
+`DUCKPANEL_UPLOAD_COMMITS=false` to omit the list. A problem sending the
+list never fails the build.
+
+The plugin allows five seconds to look up the previous release and read Git
+history, then five seconds to register with the list. If it cannot send the
+list, it warns and registers without it. Plain registration has a ten-second
+limit. A registration failure prints a warning and never fails the build. A successful registration looks like this.
 
 ```text
 duckpanel: release 1.4.0 (212) registered
