@@ -96,11 +96,12 @@ internal fun releaseBody(
     history: CommitHistory? = null,
 ): String {
     val fields =
-        values.filter { (key, value) ->
-            key in setOf("commit", "repository", "branch", "update_id") &&
-                value is String &&
-                value.codePointCount(0, value.length) in 1..500
-        }.toMutableMap()
+        values
+            .filter { (key, value) ->
+                key in setOf("commit", "repository", "branch", "update_id") &&
+                    value is String &&
+                    value.codePointCount(0, value.length) in 1..500
+            }.toMutableMap()
     if (history != null) {
         fields["commits_partial"] = history.partial
         fields["commits"] = history.commits
@@ -129,12 +130,16 @@ internal fun registerRelease(
     if (token.isNullOrBlank()) return log("duckpanel: no DUCKPANEL_UPLOAD_TOKEN, release not registered")
     if (names.isEmpty()) return log("duckpanel: no version name, release not registered")
     val base = releaseBase(address) ?: return warn("duckpanel: invalid address, release not registered")
+
     fun skipped(reason: String): ByteArray? {
         warn("duckpanel: commit list not sent ($reason)")
         return null
     }
 
-    fun compressed(values: Map<String, String>, dir: File): ByteArray? {
+    fun compressed(
+        values: Map<String, String>,
+        dir: File,
+    ): ByteArray? {
         val branch = values["branch"]?.takeIf { it.codePointCount(0, it.length) in 1..500 }
         val query = branch?.let { "?branch=" + URLEncoder.encode(it, Charsets.UTF_8).replace("+", "%20") } ?: ""
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(commitLimit)

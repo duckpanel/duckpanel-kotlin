@@ -68,7 +68,15 @@ class CommitUploadTest {
             names,
             "http://127.0.0.1:${server.address.port}",
             token,
-            { if (!tracked || (missingHead && it == "rev-parse HEAD")) null else if (it.startsWith("rev-parse")) id else null },
+            {
+                if (!tracked || (missingHead && it == "rev-parse HEAD")) {
+                    null
+                } else if (it.startsWith("rev-parse")) {
+                    id
+                } else {
+                    null
+                }
+            },
             env + ("CI_COMMIT_BRANCH" to "dev/a b"),
             output::add,
             warnings::add,
@@ -79,7 +87,11 @@ class CommitUploadTest {
         assertTrue((output + warnings).none { token in it || "test@example.invalid" in it })
     }
 
-    private fun plain(reason: String? = null, attempted: Boolean = false, lookup: Boolean = true) {
+    private fun plain(
+        reason: String? = null,
+        attempted: Boolean = false,
+        lookup: Boolean = true,
+    ) {
         register()
         assertEquals(listOfNotNull(if (lookup) query else null, if (attempted) "gzip" else null, "plain"), calls)
         assertTrue(bodies.last().keys.none { it == "commits" || it == "commits_partial" })
@@ -271,9 +283,10 @@ class CommitUploadTest {
         val long = "a".repeat(65)
         repo.git("tag", long)
         repo.git("tag", "abcdefg")
-        get = """200 OK
+        get =
+            """200 OK
             |{"commits":["$short","$long","abcdefg","$base"]}
-        """.trimMargin()
+            """.trimMargin()
         assertEquals("next", uploadedCommit()["message"])
         assertEquals(false, bodies.single()["commits_partial"])
     }
@@ -282,9 +295,10 @@ class CommitUploadTest {
         val base = repo.initRepo()
         repo.git("commit", "--allow-empty", "-m", "next")
         val ids = List(20) { "0000000000000000000000000000000000000000" } + base
-        get = """200 OK
+        get =
+            """200 OK
             |{"commits":${groovy.json.JsonOutput.toJson(ids)}}
-        """.trimMargin()
+            """.trimMargin()
         assertEquals("next", uploadedCommit()["message"])
         assertEquals(true, bodies.single()["commits_partial"])
     }
@@ -293,9 +307,10 @@ class CommitUploadTest {
         val base = repo.initRepo()
         repo.git("commit", "--allow-empty", "-m", "next")
         head = repo.git("rev-parse", "HEAD")
-        get = """200 OK
+        get =
+            """200 OK
             |{"commits":["invalid","$base"]}
-        """.trimMargin()
+            """.trimMargin()
         register()
         assertEquals(listOf(query, "gzip"), calls)
         assertEquals(false, bodies.single()["commits_partial"])
