@@ -440,6 +440,15 @@ class UploadTest {
         git("init", "-b", "main")
         git("add", "app-root")
         val firstCommit = commit("Initial")
+        server.createContext("/v1/release-commits") { x ->
+            x.use {
+                check(x.requestMethod == "GET")
+                check(x.requestHeaders.getFirst("Authorization") == "Bearer $token")
+                val bytes = """{"commits":["${git("rev-parse", "HEAD")}"]}""".toByteArray()
+                x.sendResponseHeaders(200, bytes.size.toLong())
+                x.responseBody.write(bytes)
+            }
+        }
         git("remote", "add", "origin", "git@github.com:acme/app.git")
 
         val releases = mutableListOf<Pair<String, String>>()

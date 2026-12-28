@@ -122,6 +122,7 @@ abstract class RegisterRelease : DefaultTask() {
                 env,
                 logger::lifecycle,
                 logger::warn,
+                folder = folder.get(),
             )
         } catch (_: Throwable) {
             logger.warn("duckpanel: release not registered")

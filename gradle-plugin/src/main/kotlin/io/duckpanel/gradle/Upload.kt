@@ -89,7 +89,7 @@ private fun File.mappingSkipReason(): String? =
         if (lines.take(64).takeWhile { it.startsWith('#') }.any(id::matches)) null else "no pg_map_id"
     }
 
-private data class Reply(
+internal data class Reply(
     val code: Int,
     val json: String,
     val delay: Long,
@@ -110,10 +110,18 @@ internal fun putRelease(
     key: String,
     json: String,
     limit: Long,
-): Int {
+): Int = releaseRequest(url, key, json.toByteArray(), limit).code
+
+internal fun releaseRequest(
+    url: String,
+    key: String,
+    json: ByteArray?,
+    limit: Long,
+    gzip: Boolean = false,
+): Reply {
     // Bound DNS, connect, TLS, write and read together. Interrupt alone cannot stop socket I/O.
     val active = AtomicReference<Socket>()
-    val attempt = FutureTask { request(url, key, null, json.toByteArray(), active).code }
+    val attempt = FutureTask { request(url, key, null, json, active, gzip) }
     Thread(attempt).apply { isDaemon = true }.start()
     try {
         return attempt.get(limit, TimeUnit.MILLISECONDS)
@@ -130,6 +138,7 @@ private fun request(
     body: File?,
     json: ByteArray? = null,
     active: AtomicReference<Socket>? = null,
+    gzip: Boolean = false,
 ): Reply {
     val uri = URI.create(url)
     val host = uri.host ?: throw IOException()
@@ -166,6 +175,7 @@ private fun request(
             out.send("$method $resource HTTP/1.1\r\nHost: $authority\r\nUser-Agent: duckpanel-gradle\r\n")
             out.send("Authorization: Bearer $key\r\nConnection: close\r\n")
             if (json != null) {
+                if (gzip) out.send("Content-Encoding: gzip\r\n")
                 out.send("Content-Type: $RELEASE_CONTENT_TYPE\r\nContent-Length: ${json.size}\r\n\r\n")
                 out.write(json)
             } else if (body == null) {
