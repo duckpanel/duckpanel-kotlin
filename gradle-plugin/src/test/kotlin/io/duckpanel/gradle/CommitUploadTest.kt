@@ -264,6 +264,31 @@ class CommitUploadTest {
         assertEquals(listOf("duckpanel: commit list not sent (HTTP 500)"), warnings)
     }
 
+    @Test fun invalidIdsAreSkipped() {
+        val base = repo.initRepo()
+        repo.git("commit", "--allow-empty", "-m", "next")
+        val short = repo.git("rev-parse", "HEAD").take(6)
+        val long = "a".repeat(65)
+        repo.git("tag", long)
+        repo.git("tag", "abcdefg")
+        get = """200 OK
+            |{"commits":["$short","$long","abcdefg","$base"]}
+        """.trimMargin()
+        assertEquals("next", uploadedCommit()["message"])
+        assertEquals(false, bodies.single()["commits_partial"])
+    }
+
+    @Test fun onlyFirstTwentyIds() {
+        val base = repo.initRepo()
+        repo.git("commit", "--allow-empty", "-m", "next")
+        val ids = List(20) { "0000000000000000000000000000000000000000" } + base
+        get = """200 OK
+            |{"commits":${groovy.json.JsonOutput.toJson(ids)}}
+        """.trimMargin()
+        assertEquals("next", uploadedCommit()["message"])
+        assertEquals(true, bodies.single()["commits_partial"])
+    }
+
     @Test fun knownBase() {
         val base = repo.initRepo()
         repo.git("commit", "--allow-empty", "-m", "next")
