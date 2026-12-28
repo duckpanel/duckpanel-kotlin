@@ -94,6 +94,13 @@ class CommitUploadTest {
         return (bodies.single()["commits"] as List<*>).single() as Map<*, *>
     }
 
+    @Test fun trailingCrlf() {
+        repo.initRepo()
+        val message = "subject\r\n\r\nbody"
+        repo.git("commit", "--allow-empty", "--cleanup=verbatim", "-m", "$message\r\n\r\n")
+        assertEquals(message, uploadedCommit()["message"])
+    }
+
     @Test fun logConfiguration() {
         repo.initRepo()
         repo.git("config", "--local", "log.showSignature", "true")
