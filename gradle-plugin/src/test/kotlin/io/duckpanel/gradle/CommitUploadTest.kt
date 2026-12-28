@@ -86,6 +86,39 @@ class CommitUploadTest {
         assertEquals(listOfNotNull(reason?.let { "duckpanel: commit list not sent ($it)" }), warnings)
     }
 
+    private fun uploadedCommit(): Map<*, *> {
+        head = repo.git("rev-parse", "--verify", "HEAD")
+        register()
+        assertEquals(listOf(query, "gzip"), calls)
+        assertTrue(warnings.isEmpty())
+        return (bodies.single()["commits"] as List<*>).single() as Map<*, *>
+    }
+
+    @Test fun logConfiguration() {
+        repo.initRepo()
+        repo.git("config", "--local", "log.showSignature", "true")
+        repo.git("config", "--local", "i18n.logOutputEncoding", "ISO-8859-1")
+        repo.git("commit", "--allow-empty", "-m", "café")
+        assertEquals("café", uploadedCommit()["message"])
+    }
+
+    @Test fun fileNamedHead() {
+        repo.initRepo()
+        repo.resolve("HEAD").writeText("content")
+        repo.git("add", "--", "HEAD")
+        repo.git("commit", "-m", "add HEAD")
+        assertEquals(listOf("HEAD"), uploadedCommit()["files"])
+    }
+
+    @Test fun realFileNames() {
+        repo.initRepo()
+        val files = listOf("a\"b", "c\\d", "e\tf", "g東京")
+        files.forEach { repo.resolve(it).writeText("content") }
+        repo.git("add", ".")
+        repo.git("commit", "-m", "add files")
+        assertEquals(files, uploadedCommit()["files"])
+    }
+
     @Test fun success() {
         head = repo.initRepo()
         for (answer in listOf("02-new", "05-known", "09-resolved", "14-pending", "07-broken", "08-kept")) {

@@ -42,7 +42,21 @@ internal fun commitHistory(
     val count = if (base == null && !shallow) "1" else "1000"
     val range = base?.let { "$it..HEAD" } ?: "HEAD"
     val format = "--format=%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1f"
-    val log = git("log", "-n", count, range, "--name-only", format, "-z")!!
+    val log =
+        git(
+            "-c",
+            "log.showSignature=false",
+            "-c",
+            "i18n.logOutputEncoding=UTF-8",
+            "log",
+            "-n",
+            count,
+            "--name-only",
+            format,
+            "-z",
+            range,
+            "--",
+        )!!
     val commits =
         log.split('\u001e').drop(1).map { record ->
             val fields = record.split('\u001f')
