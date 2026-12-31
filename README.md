@@ -1,5 +1,7 @@
 # Duckpanel for Kotlin and Java on the JVM and Android
 
+The official Kotlin and Java SDK for [duckpanel](https://duckpanel.io), simple and affordable product analytics.
+
 ## Quick start
 
 Enable Maven Central in your Gradle repositories and choose one dependency in your module's `build.gradle.kts`.
@@ -9,10 +11,10 @@ repositories { mavenCentral() }
 
 dependencies {
     // Android
-    implementation("io.duckpanel:duckpanel-android:0.1.0")
+    implementation("io.duckpanel:duckpanel-android:0.2.0")
 
     // Standalone JVM applications use this instead
-    // implementation("io.duckpanel:duckpanel-core:0.1.0")
+    // implementation("io.duckpanel:duckpanel-core:0.2.0")
 }
 ```
 

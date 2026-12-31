@@ -1,5 +1,7 @@
 # Duckpanel for Android
 
+The official Android SDK for [duckpanel](https://duckpanel.io), simple and affordable product analytics.
+
 Requires Android 7.0 (API 24) or later because the core's public API returns
 `java.util.concurrent.CompletableFuture`, available from API 24.
 
@@ -20,7 +22,7 @@ In the app module's `build.gradle.kts`, target JVM 17 and add
 
 ```kotlin
 dependencies {
-    implementation("io.duckpanel:duckpanel-android:0.1.0")
+    implementation("io.duckpanel:duckpanel-android:0.2.0")
 }
 ```
 
@@ -447,7 +449,7 @@ application plugin it warns once and does nothing.
 ```kotlin
 plugins {
     id("com.android.application")
-    id("io.duckpanel.android") version "0.1.0"
+    id("io.duckpanel.android") version "0.2.0"
 }
 ```
 

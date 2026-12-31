@@ -8,7 +8,7 @@ class SdkTest {
     @Test
     fun sdkMetadata() {
         assertEquals("kotlin", SDK_NAME)
-        assertEquals("0.1.0", SDK_VERSION)
+        assertEquals("0.2.0", SDK_VERSION)
     }
 
     // Android apps cannot rely on the library JAR manifest surviving packaging.

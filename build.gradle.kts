@@ -46,7 +46,7 @@ subprojects {
                 val repository = "https://github.com/duckpanel/duckpanel-kotlin"
                 name.set(artifact)
                 description.set("Duckpanel analytics SDK for $platform")
-                url.set(repository)
+                url.set("https://duckpanel.io")
                 licenses {
                     license {
                         name.set("MIT License")

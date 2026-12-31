@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "io.duckpanel"
-version = "0.1.0"
+version = "0.2.0"
 base.archivesName.set("duckpanel-android")
 
 repositories {

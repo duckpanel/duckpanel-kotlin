@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-31)
+
+This release moves the JVM and Android SDK to contract 1.3. You can time your own operations, name the current screen, attach accounts to events with groups, and have every event carry its release and environment. Android gains native crash, ANR and hang reports, optional screenshots and logs, and a new Gradle plugin (`io.duckpanel.android`) that uploads native symbols and registers releases. Android events without a `release` option now carry `<versionName> (<versionCode>)`. One source change: `DuckpanelOptions` has new parameters, so code passing every argument by position needs updating. The details follow.
 
 - The Android Gradle plugin now sends commit details when registering releases. Set `DUCKPANEL_UPLOAD_COMMITS=false` to skip the list.
 - Android events without a `release` option now carry `$release` "<versionName> (<versionCode>)", $error included.
